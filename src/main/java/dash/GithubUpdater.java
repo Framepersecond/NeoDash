@@ -1,5 +1,7 @@
 package dash;
 
+import dash.security.ReleaseAssetVerifier;
+
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -17,14 +19,21 @@ import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.logging.Logger;
+import java.util.jar.JarFile;
+import java.util.jar.Manifest;
 
 public class GithubUpdater {
 
     public static volatile boolean UPDATE_READY = false;
     public static volatile String LATEST_DASH_VERSION = "unknown";
     public static volatile String LATEST_FABRICDASH_VERSION = "unknown";
+    public static volatile String LATEST_FORGEDASH_VERSION = "unknown";
     public static volatile String LATEST_NEODASH_VERSION = "unknown";
     public static volatile boolean UPDATE_AVAILABLE = false;
+    /** Epoch millis of the last NeoDash release check that got an answer (0 = none yet); read by the security check. */
+    public static volatile long LAST_CHECK_AT = 0L;
+    /** Whether the update check is switched on (set by the first check); read by the security check. */
+    public static volatile boolean CHECK_ENABLED = true;
 
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration READ_TIMEOUT = Duration.ofSeconds(20);
@@ -49,6 +58,7 @@ public class GithubUpdater {
 
     public CompletableFuture<Void> checkForUpdates(String currentVersion) {
         return CompletableFuture.runAsync(() -> {
+            CHECK_ENABLED = enabled && !repository.isBlank();
             if (!enabled) {
                 UPDATE_AVAILABLE = false;
                 return;
@@ -71,6 +81,7 @@ public class GithubUpdater {
                 LATEST_NEODASH_VERSION = latestVersion.isBlank() ? "unknown" : latestVersion;
 
                 UPDATE_AVAILABLE = isNewerVersion(latestVersion, runningVersion);
+                LAST_CHECK_AT = System.currentTimeMillis();
                 if (!UPDATE_AVAILABLE) {
                     logger.info("[Updater] NeoDash is up to date (current=" + runningVersion + ", latest=" + latestVersion
                             + ").");
@@ -102,9 +113,10 @@ public class GithubUpdater {
                 return new DownloadResult(false, "NeoDash is already up to date.");
             }
 
-            String assetApiUrl = findJarAssetApiUrl(release);
-            if (assetApiUrl == null || assetApiUrl.isBlank()) {
-                return new DownloadResult(false, "Latest release has no .jar asset to download.");
+            AssetInfo asset = findJarAsset(release, "NeoDash", latestVersion);
+            if (asset == null || asset.apiUrl().isBlank()) {
+                return new DownloadResult(false, "Latest NeoDash release has no matching NeoDash "
+                        + latestVersion + " .jar asset to download.");
             }
 
             Path runningArtifact = resolveRunningArtifactPath();
@@ -119,8 +131,10 @@ public class GithubUpdater {
 
             Path tempJar = runningArtifact.getParent().resolve("NeoDash-update.jar");
             String authToken = result.usedAuthenticatedRequest() ? token : "";
-            downloadJarAsset(assetApiUrl, tempJar, authToken);
-            Files.move(tempJar, runningArtifact, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            downloadJarAsset(asset.apiUrl(), tempJar, authToken);
+            ReleaseAssetVerifier.verifySha256(tempJar, asset.digest());
+            validateDownloadedNeoDashJar(tempJar, latestVersion);
+            moveReplacing(tempJar, runningArtifact);
             UPDATE_READY = true;
             return new DownloadResult(true, "Update downloaded and applied! Please restart NeoDash.");
         } catch (Exception ex) {
@@ -160,6 +174,22 @@ public class GithubUpdater {
         return LATEST_FABRICDASH_VERSION;
     }
 
+    public String getLatestForgeDashVersion() {
+        try {
+            ReleaseFetchResult result = fetchLatestRelease("Framepersecond/ForgeDash", dashToken);
+            JsonObject release = result.release();
+            String tag = release != null && release.has("tag_name") && !release.get("tag_name").isJsonNull()
+                    ? release.get("tag_name").getAsString()
+                    : "";
+            String normalized = normalizeVersion(tag);
+            LATEST_FORGEDASH_VERSION = normalized.isBlank() ? "unknown" : normalized;
+        } catch (Exception ex) {
+            logger.fine("[Updater] Failed to refresh latest ForgeDash version: " + ex.getMessage());
+            LATEST_FORGEDASH_VERSION = "unknown";
+        }
+        return LATEST_FORGEDASH_VERSION;
+    }
+
     public static boolean isKnownVersion(String version) {
         if (version == null || version.isBlank()) {
             return false;
@@ -180,17 +210,33 @@ public class GithubUpdater {
             throw new IllegalArgumentException("Destination path is required");
         }
 
+        Path temporary = destination.resolveSibling(destination.getFileName() + ".download");
         try {
             ReleaseFetchResult result = fetchLatestRelease("Framepersecond/Dash", dashToken);
             JsonObject release = result.release();
-            String assetApiUrl = findJarAssetApiUrl(release);
-            if (assetApiUrl == null || assetApiUrl.isBlank()) {
+            AssetInfo asset = findJarAsset(release, "Dash", "");
+            if (asset == null || asset.apiUrl().isBlank()) {
                 throw new IllegalStateException("Latest Framepersecond/Dash release has no .jar asset");
             }
             String authToken = result.usedAuthenticatedRequest() ? dashToken : "";
-            downloadJarAsset(assetApiUrl, destination, authToken);
+            downloadJarAsset(asset.apiUrl(), temporary, authToken);
+            ReleaseAssetVerifier.verifySha256(temporary, asset.digest());
+            moveReplacing(temporary, destination);
         } catch (IOException ex) {
             throw new IllegalStateException("Failed to download latest Dash.jar: " + ex.getMessage(), ex);
+        } finally {
+            try {
+                Files.deleteIfExists(temporary);
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    private void moveReplacing(Path source, Path destination) throws IOException {
+        try {
+            Files.move(source, destination, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (java.nio.file.AtomicMoveNotSupportedException ignored) {
+            Files.move(source, destination, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
@@ -264,10 +310,19 @@ public class GithubUpdater {
     }
 
     private String findJarAssetApiUrl(JsonObject release) {
+        AssetInfo asset = findJarAsset(release, "", "");
+        return asset == null ? null : asset.apiUrl();
+    }
+
+    private AssetInfo findJarAsset(JsonObject release, String expectedProduct, String expectedVersion) {
         if (release == null || !release.has("assets") || !release.get("assets").isJsonArray()) {
             return null;
         }
 
+        String product = expectedProduct == null ? "" : expectedProduct.trim().toLowerCase(Locale.ROOT);
+        String version = normalizeVersion(expectedVersion);
+        boolean requireProduct = !product.isBlank();
+        boolean requireVersion = !version.isBlank() && !"0".equals(version);
         JsonArray assets = release.getAsJsonArray("assets");
         for (JsonElement assetElement : assets) {
             if (!assetElement.isJsonObject()) {
@@ -275,11 +330,45 @@ public class GithubUpdater {
             }
             JsonObject asset = assetElement.getAsJsonObject();
             String name = asset.has("name") ? asset.get("name").getAsString() : "";
-            if (name.toLowerCase(Locale.ROOT).endsWith(".jar") && asset.has("url")) {
-                return asset.get("url").getAsString();
+            String lowerName = name.toLowerCase(Locale.ROOT);
+            if (!lowerName.endsWith(".jar") || !asset.has("url")) {
+                continue;
             }
+            if (requireProduct && !lowerName.contains(product)) {
+                continue;
+            }
+            if (requireVersion && !lowerName.contains(version.toLowerCase(Locale.ROOT))) {
+                continue;
+            }
+            String digest = asset.has("digest") && !asset.get("digest").isJsonNull()
+                    ? asset.get("digest").getAsString()
+                    : "";
+            return new AssetInfo(name, asset.get("url").getAsString(), digest);
         }
         return null;
+    }
+
+    private void validateDownloadedNeoDashJar(Path jarPath, String expectedVersion) throws IOException {
+        String normalizedExpected = normalizeVersion(expectedVersion);
+        try (JarFile jar = new JarFile(jarPath.toFile())) {
+            Manifest manifest = jar.getManifest();
+            if (manifest == null) {
+                throw new IOException("Downloaded NeoDash jar has no manifest.");
+            }
+            String mainClass = manifest.getMainAttributes().getValue("Main-Class");
+            if (!"dash.NeoDash".equals(mainClass)) {
+                throw new IOException("Downloaded jar is not a NeoDash application jar.");
+            }
+            String implementationVersion = manifest.getMainAttributes().getValue("Implementation-Version");
+            if (implementationVersion == null || implementationVersion.isBlank()) {
+                throw new IOException("Downloaded NeoDash jar has no Implementation-Version.");
+            }
+            String normalizedActual = normalizeVersion(implementationVersion);
+            if (!normalizedExpected.equals(normalizedActual)) {
+                throw new IOException("Downloaded NeoDash jar version " + normalizedActual
+                        + " does not match latest release " + normalizedExpected + ".");
+            }
+        }
     }
 
     private void downloadJarAsset(String assetApiUrl, Path outputFile) throws IOException {
@@ -474,6 +563,9 @@ public class GithubUpdater {
     }
 
     private record ReleaseFetchResult(JsonObject release, boolean usedAuthenticatedRequest) {
+    }
+
+    private record AssetInfo(String name, String apiUrl, String digest) {
     }
 
     private static final class HttpStatusException extends IOException {

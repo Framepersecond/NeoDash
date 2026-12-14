@@ -1,6 +1,7 @@
 package dash;
 
 import dash.data.DatabaseManager;
+import dash.security.PasswordHasher;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -41,6 +42,9 @@ public class WebAuth {
 
         if (!verifyPassword(password, user.get().passwordHash())) {
             return Optional.empty();
+        }
+        if (PasswordHasher.needsUpgrade(user.get().passwordHash())) {
+            databaseManager.updateUserPasswordHash(user.get().id(), PasswordHasher.hash(password));
         }
 
         return Optional.of(new AuthResult(true, "ok", user.get().id()));
@@ -213,6 +217,118 @@ public class WebAuth {
         return getRoleValues().getOrDefault(user.get().globalRole().toUpperCase(), 0);
     }
 
+    /** Message shown when an actor tries to touch a user/role at or above their own rank. */
+    public static final String HIERARCHY_MESSAGE =
+            "Hierarchy violation: You cannot modify users/roles equal to or higher than your own rank";
+
+    /** Same character set the first-run setup already enforces for the Main-Admin account. */
+    public static boolean isValidUsername(String username) {
+        return username != null && username.matches("[A-Za-z0-9_.-]{3,32}");
+    }
+
+    /** Case-insensitive duplicate check so "ALEX" cannot impersonate "Alex". */
+    public boolean usernameTaken(String username) {
+        if (username == null || databaseManager == null) {
+            return true;
+        }
+        if (databaseManager.getUserByUsername(username).isPresent()) {
+            return true;
+        }
+        for (DatabaseManager.UserRecord user : databaseManager.listUsers()) {
+            if (user.username() != null && user.username().equalsIgnoreCase(username)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public boolean roleExists(String role) {
+        if (role == null || role.isBlank() || databaseManager == null) {
+            return false;
+        }
+        return databaseManager.getRoleValuesMap().containsKey(role.trim().toUpperCase(java.util.Locale.ROOT));
+    }
+
+    /** Rank of a role by name; 0 for unknown roles. */
+    public int getRoleRank(String role) {
+        if (role == null || role.isBlank()) {
+            return 0;
+        }
+        return getRoleValues().getOrDefault(role.trim().toUpperCase(java.util.Locale.ROOT), 0);
+    }
+
+    /**
+     * Returns null when {@code actor} may put {@code newRole} on a user (or create a user with it), otherwise an
+     * error message. Non-main-admins may only assign roles strictly below their own rank and may only touch users
+     * strictly below their own rank (this also blocks changing their own role).
+     */
+    public String checkCanAssignRole(String actor, String targetUsername, String newRole) {
+        if (actor == null) {
+            return HIERARCHY_MESSAGE;
+        }
+        if (isMainAdmin(actor)) {
+            return null;
+        }
+        int actorRank = getActorRoleValue(actor);
+        if (getRoleRank(newRole) >= actorRank) {
+            return HIERARCHY_MESSAGE;
+        }
+        if (targetUsername != null) {
+            if (actor.equalsIgnoreCase(targetUsername) || getActorRoleValue(targetUsername) >= actorRank) {
+                return HIERARCHY_MESSAGE;
+            }
+        }
+        return null;
+    }
+
+    /** Returns null when {@code actor} may manage (delete, assign servers to) {@code targetUsername}. */
+    public String checkCanManageUser(String actor, String targetUsername) {
+        if (actor == null) {
+            return HIERARCHY_MESSAGE;
+        }
+        if (isMainAdmin(actor)) {
+            return null;
+        }
+        if (actor.equalsIgnoreCase(targetUsername) || getActorRoleValue(targetUsername) >= getActorRoleValue(actor)) {
+            return HIERARCHY_MESSAGE;
+        }
+        return null;
+    }
+
+    /** Returns null when {@code actor} may edit/delete {@code role}; non-main-admins only outranked roles. */
+    public String checkCanManageRole(String actor, String role) {
+        if (actor == null) {
+            return HIERARCHY_MESSAGE;
+        }
+        if (isMainAdmin(actor)) {
+            return null;
+        }
+        if (getRoleRank(role) >= getActorRoleValue(actor)) {
+            return HIERARCHY_MESSAGE;
+        }
+        return null;
+    }
+
+    /** Returns null when the actor holds every listed permission (only held permissions may be granted). */
+    public String checkCanGrantPermissions(String actor, java.util.Collection<String> permissions) {
+        if (actor == null) {
+            return "You can only grant permissions you hold yourself.";
+        }
+        if (permissions == null || isMainAdmin(actor)) {
+            return null;
+        }
+        for (String permission : permissions) {
+            if (permission == null || permission.isBlank()) {
+                continue;
+            }
+            String p = permission.trim();
+            if (!p.matches("[A-Za-z0-9_.*-]{1,100}") || !userHasPermission(actor, p)) {
+                return "You can only grant permissions you hold yourself.";
+            }
+        }
+        return null;
+    }
+
     public String getCurrentOwner2faCode() {
         return "N/A";
     }
@@ -222,7 +338,8 @@ public class WebAuth {
     }
 
     public boolean verifyOwner2faCode(String code) {
-        return true;
+        // No second factor exists; never report success for an unchecked code.
+        return false;
     }
 
     // ──────────────────── Bridge SSO ────────────────────
@@ -266,6 +383,10 @@ public class WebAuth {
         if (!user.get().bridgeUser()) {
             return new AuthResult(false, "not_bridge_user", -1);
         }
+        if (!roleExists(role)) {
+            return new AuthResult(false, "invalid_role", -1);
+        }
+        role = role.trim().toUpperCase(java.util.Locale.ROOT);
         boolean ok = databaseManager.approveBridgeUser(username, role);
         return ok ? new AuthResult(true, "ok", user.get().id()) : new AuthResult(false, "save_failed", -1);
     }
@@ -303,58 +424,11 @@ public class WebAuth {
     }
 
     public static String hashPassword(String password) {
-        try {
-            byte[] salt = new byte[16];
-            new java.security.SecureRandom().nextBytes(salt);
-            String saltStr = Base64.getEncoder().encodeToString(salt);
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            digest.update(salt);
-            byte[] hashed = digest.digest(password.getBytes(StandardCharsets.UTF_8));
-            return "$" + saltStr + "$" + Base64.getEncoder().encodeToString(hashed);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 not available", e);
-        }
-    }
-
-    private static String hashPasswordUnsalted(String password) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hashed = digest.digest(password.getBytes(StandardCharsets.UTF_8));
-            return Base64.getEncoder().encodeToString(hashed);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 not available", e);
-        }
+        return PasswordHasher.hash(password);
     }
 
     public static boolean verifyPassword(String password, String expectedHash) {
-        if (password == null || expectedHash == null || expectedHash.isBlank()) {
-            return false;
-        }
-
-        // Salted format: $<base64-salt>$<base64-hash>
-        if (expectedHash.startsWith("$") && expectedHash.indexOf('$', 1) > 1) {
-            int secondDollar = expectedHash.indexOf('$', 1);
-            String saltStr = expectedHash.substring(1, secondDollar);
-            String storedHash = expectedHash.substring(secondDollar + 1);
-            try {
-                byte[] salt = Base64.getDecoder().decode(saltStr);
-                MessageDigest digest = MessageDigest.getInstance("SHA-256");
-                digest.update(salt);
-                byte[] hashed = digest.digest(password.getBytes(StandardCharsets.UTF_8));
-                String candidate = Base64.getEncoder().encodeToString(hashed);
-                return MessageDigest.isEqual(
-                        candidate.getBytes(StandardCharsets.UTF_8),
-                        storedHash.getBytes(StandardCharsets.UTF_8));
-            } catch (Exception e) {
-                return false;
-            }
-        }
-
-        // Legacy unsalted format
-        String candidate = hashPasswordUnsalted(password);
-        return MessageDigest.isEqual(
-                candidate.getBytes(StandardCharsets.UTF_8),
-                expectedHash.getBytes(StandardCharsets.UTF_8));
+        return PasswordHasher.verify(password, expectedHash);
     }
 
     public record UserInfo(String username, String role, String linkedPlayer, boolean mainAdmin,

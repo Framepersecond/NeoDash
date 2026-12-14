@@ -1,0 +1,12 @@
+.idea/
+.vscode/
+target/
+*.iml
+*.db
+*.db-*
+*.log
+.env
+setup.token
+setup.completed
+data/
+servers/

@@ -1,16 +1,29 @@
 services:
   neodash:
-    build: .
-    container_name: neodash-panel
-    restart: always
-    network_mode: "host" 
-    pid: "host"
-    privileged: true
+    build:
+      context: .
+      args:
+        JAR_FILE: target/NeoDash-3.0.0.jar
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${PANEL_PORT:-8080}:8080"
     environment:
-      # PANEL_PORT wird vom ENTRYPOINT als -Dneodash.port JVM-Property genutzt
-      - PANEL_PORT=${PANEL_PORT}
-      - NEODASH_DATA_PATH=/app/data
-      - NEODASH_SERVER_PATH=/app/servers
+      NEODASH_DATA_PATH: /app/data
+      NEODASH_SERVER_PATH: /app/servers
     volumes:
-      - ${DATA_PATH}:/app/data
-      - ${SERVER_PATH}:/app/servers
+      - ${DATA_PATH:-neodash-data}:/app/data
+      - ${SERVER_PATH:-neodash-servers}:/app/servers
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    stop_grace_period: 30s
+
+volumes:
+  neodash-data:
+  neodash-servers:

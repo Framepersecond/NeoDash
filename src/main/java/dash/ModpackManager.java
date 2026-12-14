@@ -1,5 +1,9 @@
 package dash;
 
+import dash.security.ArchiveSecurity;
+import dash.security.PathSecurity;
+import dash.security.SafeHttpDownloads;
+
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -7,20 +11,17 @@ import com.google.gson.JsonParser;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -29,9 +30,9 @@ import java.util.zip.ZipFile;
  * and overrides extraction.
  */
 public class ModpackManager {
-    private static final String USER_AGENT = "NeoDash/1.0";
+    private static final String USER_AGENT = "NeoDash/2.4";
 
-    public record ResolvedModpack(String downloadUrl, String fileName, boolean mrpack) {
+    public record ResolvedModpack(String downloadUrl, String fileName, boolean mrpack, String sha512) {
     }
 
     public ResolvedModpack resolveModpack(String modpackIdOrUrl, String mcVersion, String requestedVersion,
@@ -42,16 +43,13 @@ public class ModpackManager {
         }
 
         if (isHttpUrl(raw)) {
-            String fileName = safeFileNameFromUrl(raw);
-            boolean mrpack = fileName.toLowerCase(Locale.ROOT).endsWith(".mrpack");
-            logStep(installLog, "[Modpack] Using direct modpack URL: " + raw);
-            return new ResolvedModpack(raw, fileName, mrpack);
+            throw new IOException("Direct unverified modpack URLs are disabled. Use a Modrinth project id or slug.");
         }
 
         String endpoint = "https://api.modrinth.com/v2/project/"
                 + URLEncoder.encode(raw, StandardCharsets.UTF_8)
                 + "/version";
-        logStep(installLog, "[Modpack] Resolving Modrinth project id/slug via: " + endpoint);
+        logStep(installLog, "[Modpack] Resolving Modrinth project id/slug: " + raw);
         JsonArray versions = fetchJsonArray(endpoint);
         if (versions.isEmpty()) {
             throw new IOException("No versions found for Modrinth project: " + raw);
@@ -69,15 +67,19 @@ public class ModpackManager {
             fileName = safeFileNameFromUrl(url);
         }
         boolean mrpack = fileName.toLowerCase(Locale.ROOT).endsWith(".mrpack");
-        logStep(installLog, "[Modpack] Resolved modpack file URL: " + url);
-        return new ResolvedModpack(url, fileName, mrpack);
+        String sha512 = extractSha512(chosenFile);
+        if (!sha512.matches("(?i)[a-f0-9]{128}")) {
+            throw new IOException("Modrinth modpack file has no valid SHA-512 digest.");
+        }
+        logStep(installLog, "[Modpack] Resolved verified Modrinth file: " + fileName);
+        return new ResolvedModpack(url, fileName, mrpack, sha512);
     }
 
     public Path downloadResolvedModpack(ResolvedModpack resolved, Path installDir, List<String> installLog)
             throws IOException {
         Path archivePath = installDir.resolve(safeFileName(resolved.fileName()));
-        logStep(installLog, "[Modpack] URL being downloaded: " + resolved.downloadUrl());
-        downloadBinary(resolved.downloadUrl(), archivePath, Map.of("User-Agent", USER_AGENT));
+        logStep(installLog, "[Modpack] Downloading verified archive: " + archivePath.getFileName());
+        downloadBinary(resolved.downloadUrl(), archivePath, resolved.sha512());
         return archivePath;
     }
 
@@ -117,7 +119,11 @@ public class ModpackManager {
             throw new IOException("Invalid .mrpack: missing modrinth.index.json");
         }
         try (InputStream in = zip.getInputStream(indexEntry)) {
-            JsonElement parsed = JsonParser.parseString(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+            byte[] bytes = in.readNBytes(16 * 1024 * 1024 + 1);
+            if (bytes.length > 16 * 1024 * 1024) {
+                throw new IOException("Invalid .mrpack: modrinth.index.json exceeds 16 MiB.");
+            }
+            JsonElement parsed = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8));
             if (!parsed.isJsonObject()) {
                 throw new IOException("Invalid .mrpack: modrinth.index.json is malformed.");
             }
@@ -174,8 +180,7 @@ public class ModpackManager {
             logStep(installLog,
                     "[Modpack] Downloading mod " + (downloaded + 1) + " (entry " + step + "/" + total + ") -> "
                             + target.getFileName());
-            downloadBinary(downloadUrl, target, Map.of("User-Agent", USER_AGENT));
-            verifySha512(target, sha512);
+            downloadBinary(downloadUrl, target, sha512);
             logStep(installLog, "[Modpack] Downloaded mod file: " + target.getFileName());
             downloaded++;
         }
@@ -236,17 +241,15 @@ public class ModpackManager {
             if (relative.isBlank()) {
                 continue;
             }
-            Path target = serverRoot.resolve(relative).normalize();
-            if (!target.startsWith(serverRoot.normalize())) {
+            Path target = PathSecurity.resolveContained(serverRoot, relative);
+            if (target == null) {
                 throw new IOException("Blocked unsafe override path: " + relative);
             }
-            Files.createDirectories(target.getParent());
-            try (InputStream in = zip.getInputStream(entry);
-                    OutputStream out = Files.newOutputStream(target,
-                            StandardOpenOption.CREATE,
-                            StandardOpenOption.TRUNCATE_EXISTING,
-                            StandardOpenOption.WRITE)) {
-                in.transferTo(out);
+            if (entry.getSize() > 64L * 1024L * 1024L) {
+                throw new IOException("Override entry exceeds 64 MiB: " + relative);
+            }
+            try (InputStream in = zip.getInputStream(entry)) {
+                ArchiveSecurity.copyFileAtomically(in, target, 64L * 1024L * 1024L);
             }
             copied++;
         }
@@ -258,9 +261,14 @@ public class ModpackManager {
     private JsonArray fetchJsonArray(String endpoint) throws IOException {
         HttpURLConnection connection = null;
         try {
-            HttpURLConnection.setFollowRedirects(true);
-            connection = (HttpURLConnection) URI.create(endpoint).toURL().openConnection();
-            connection.setInstanceFollowRedirects(true);
+            URI uri = URI.create(endpoint);
+            if (!"https".equalsIgnoreCase(uri.getScheme())
+                    || !"api.modrinth.com".equalsIgnoreCase(uri.getHost())
+                    || uri.getUserInfo() != null || uri.getFragment() != null) {
+                throw new IOException("Invalid Modrinth API endpoint.");
+            }
+            connection = (HttpURLConnection) uri.toURL().openConnection();
+            connection.setInstanceFollowRedirects(false);
             connection.setRequestMethod("GET");
             connection.setConnectTimeout(10_000);
             connection.setReadTimeout(20_000);
@@ -272,7 +280,11 @@ public class ModpackManager {
                 throw new IOException("HTTP " + status + " while calling " + endpoint);
             }
             try (InputStream in = connection.getInputStream()) {
-                JsonElement parsed = JsonParser.parseString(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                byte[] bytes = in.readNBytes(16 * 1024 * 1024 + 1);
+                if (bytes.length > 16 * 1024 * 1024) {
+                    throw new IOException("Modrinth API response exceeds 16 MiB.");
+                }
+                JsonElement parsed = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8));
                 if (!parsed.isJsonArray()) {
                     throw new IOException("Unexpected Modrinth API response for " + endpoint);
                 }
@@ -418,40 +430,16 @@ public class ModpackManager {
         addLog(installLog, line);
     }
 
-    private void downloadBinary(String url, Path target, Map<String, String> headers) throws IOException {
-        if (target.getParent() != null) {
-            Files.createDirectories(target.getParent());
+    private void downloadBinary(String url, Path target, String expectedSha512) throws IOException {
+        if (expectedSha512 == null || !expectedSha512.matches("(?i)[a-f0-9]{128}")) {
+            throw new IOException("A valid SHA-512 digest is required for modpack downloads.");
         }
-
-        HttpURLConnection connection = null;
         try {
-            HttpURLConnection.setFollowRedirects(true);
-            connection = (HttpURLConnection) URI.create(url).toURL().openConnection();
-            connection.setInstanceFollowRedirects(true);
-            connection.setRequestMethod("GET");
-            connection.setConnectTimeout(12_000);
-            connection.setReadTimeout(60_000);
-            connection.setRequestProperty("User-Agent", USER_AGENT);
-            for (Map.Entry<String, String> header : headers.entrySet()) {
-                connection.setRequestProperty(header.getKey(), header.getValue());
-            }
-
-            int status = connection.getResponseCode();
-            if (status < 200 || status >= 300) {
-                throw new IOException("HTTP " + status + " while downloading " + url);
-            }
-
-            try (InputStream in = connection.getInputStream();
-                    OutputStream out = Files.newOutputStream(target,
-                            StandardOpenOption.CREATE,
-                            StandardOpenOption.TRUNCATE_EXISTING,
-                            StandardOpenOption.WRITE)) {
-                in.transferTo(out);
-            }
-        } finally {
-            if (connection != null) {
-                connection.disconnect();
-            }
+            SafeHttpDownloads.downloadPublicHttpsJar(url, target);
+            verifySha512(target, expectedSha512);
+        } catch (IOException ex) {
+            Files.deleteIfExists(target);
+            throw ex;
         }
     }
 
@@ -469,7 +457,8 @@ public class ModpackManager {
             }
             String actual = HexFormat.of().formatHex(digest.digest()).toLowerCase(Locale.ROOT);
             String expected = expectedSha512.trim().toLowerCase(Locale.ROOT);
-            if (!actual.equals(expected)) {
+            if (!MessageDigest.isEqual(actual.getBytes(StandardCharsets.US_ASCII),
+                    expected.getBytes(StandardCharsets.US_ASCII))) {
                 throw new IOException("SHA-512 mismatch for " + file.getFileName());
             }
         } catch (NoSuchAlgorithmException ex) {
@@ -477,5 +466,3 @@ public class ModpackManager {
         }
     }
 }
-
-

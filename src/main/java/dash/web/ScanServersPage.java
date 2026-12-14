@@ -2,6 +2,7 @@ package dash.web;
 
 import java.util.List;
 
+/** Server discovery (scan the machine or one folder, then add what was found) in the M3 design language. */
 public class ScanServersPage {
 
     public record ScannedServer(
@@ -16,286 +17,119 @@ public class ScanServersPage {
             int dashPort,
             int bridgePort,
             String bridgeSecret,
-            boolean alreadyAdded) {
+            boolean alreadyAdded,
+            List<String> evidence) {
+
+        public ScannedServer(String folderName, String directory, String serverType, String minecraftVersion, int port, String startCommand,
+                String ramMax, boolean dashInstalled, int dashPort, int bridgePort, String bridgeSecret, boolean alreadyAdded) {
+            this(folderName, directory, serverType, minecraftVersion, port, startCommand, ramMax, dashInstalled, dashPort, bridgePort, bridgeSecret, alreadyAdded, List.of());
+        }
     }
 
     public static String renderForm(long userId, String message, String error) {
-        String messageBlock = banner(message, "emerald");
-        String errorBlock = banner(error, "rose");
-
-        String content = HtmlTemplate.statsHeader(userId)
-                + "<main class='flex-1 p-6 overflow-auto'>"
-                + "<div class='max-w-3xl mx-auto space-y-6'>"
-
-                // ── Scan whole system ──────────────────────────────────────────────
-                + "<section class='rounded-2xl bg-[#1e293b] border border-slate-700 shadow-2xl p-8 sm:p-10'>"
-                + "<div class='mb-6'>"
-                + "<h1 class='text-2xl sm:text-3xl font-bold text-white tracking-tight'>Scan for Servers</h1>"
-                + "<p class='text-sm text-slate-400 mt-2'>Automatically search the entire system for Minecraft server installations.</p>"
-                + "</div>"
-                + messageBlock + errorBlock
-                + "<form method='post' action='/scan-servers'>"
-                + "<input type='hidden' name='scan_system' value='true'>"
-                + "<div class='flex flex-wrap items-center gap-3'>"
-                + "<button type='submit' class='rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-bold px-6 py-3 transition-colors inline-flex items-center gap-2'>"
-                + "<i data-lucide='globe' class='w-4 h-4'></i>Scan Whole System</button>"
-                + "<a href='/' class='rounded-xl border border-slate-600 bg-[#0f172a] text-slate-200 font-semibold px-6 py-3 hover:border-cyan-400 hover:text-cyan-300 transition-colors'>Cancel</a>"
-                + "</div>"
-                + "</form>"
-                + "</section>"
-
-                // ── Scan specific directory ────────────────────────────────────────
-                + "<section class='rounded-2xl bg-[#1e293b] border border-slate-700 shadow-xl p-8 sm:p-10'>"
-                + "<div class='mb-6'>"
-                + "<h2 class='text-xl font-bold text-white'>Scan a Specific Directory</h2>"
-                + "<p class='text-sm text-slate-400 mt-1'>Recursively search a given path for Minecraft server installations.</p>"
-                + "</div>"
-                + "<form method='post' action='/scan-servers' class='space-y-4'>"
-                + "<div><label class='block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2'>Directory to Scan</label>"
-                + "<input type='text' name='scan_dir' class='w-full rounded-xl bg-[#0f172a] border border-slate-600 px-4 py-3 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-400/70 focus:border-cyan-400 transition-colors' placeholder='/home/mc/servers' required></div>"
-                + "<div class='flex flex-wrap items-center gap-3 pt-1'>"
-                + "<button type='submit' class='rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold px-6 py-3 transition-colors inline-flex items-center gap-2'>"
-                + "<i data-lucide='search' class='w-4 h-4'></i>Scan Directory</button>"
-                + "</div>"
-                + "</form>"
-                + "</section>"
-
-                + "</div>"
-                + "</main>";
-
-        return HtmlTemplate.page("Scan Servers", "/", content);
+        String content = "<div data-screen-label=\"Scan\" style=\"display:flex;flex-direction:column;gap:16px;max-width:980px\">"
+                + Nd.notice(message, error)
+                + "<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(min(380px,100%),1fr));gap:16px;align-items:start'>"
+                + "<section style='background:var(--pc);color:var(--opc);border-radius:48px 48px 48px 16px;padding:28px;display:flex;flex-direction:column;gap:16px;position:relative;overflow:hidden'>"
+                + M3.shapeSvg(3, 240, "var(--p)", "position:absolute;right:-60px;bottom:-90px;pointer-events:none;opacity:.25;animation:m3spin 50s linear infinite")
+                + "<span class='material-symbols-rounded' style='font-size:40px;position:relative'>travel_explore</span>"
+                + "<div style='position:relative'><div style='font-size:24px;line-height:32px;font-weight:700'>Scan this machine</div><div style='font-size:14px;opacity:.9'>Search every drive for Minecraft servers (server.properties or server jars).</div></div>"
+                + "<form method='post' action='/scan-servers' style='margin:0;position:relative'><input type='hidden' name='scan_system' value='true'>"
+                + "<button type='submit' style='height:52px;padding:0 24px;border:0;border-radius:18px;background:var(--p);color:var(--op);font-size:15px;font-weight:600;display:flex;align-items:center;gap:8px;cursor:pointer' style-hover='border-radius:26px'><span class='material-symbols-rounded'>radar</span>Scan whole system</button></form></section>"
+                + M3.section("folder_open", "Scan one folder", null,
+                "<div style='font-size:13px;color:var(--onv)'>Recursively search a path for server installations.</div>"
+                        + "<form method='post' action='/scan-servers' style='display:flex;flex-direction:column;gap:16px;margin:8px 0 0'>"
+                        + M3.field("Directory", "<input type='text' name='scan_dir' required placeholder='/home/mc/servers' spellcheck='false'>", null)
+                        + Nd.actions(M3.button("tonal", "search", "Scan directory", null)) + "</form>")
+                + "</div></div>";
+        return HtmlTemplate.page("Scan for servers", "/scan-servers", content);
     }
 
     public static String renderResults(long userId, String scanDir, List<ScannedServer> servers, String message, String error, List<String> permissionErrors) {
-        String messageBlock = banner(message, "emerald");
-        String errorBlock = banner(error, "rose");
-
         StringBuilder cards = new StringBuilder();
         if (servers.isEmpty()) {
-            cards.append("<div class='col-span-full text-center py-12'>"
-                    + "<i data-lucide='search-x' class='w-12 h-12 mx-auto text-slate-500 mb-4'></i>"
-                    + "<p class='text-slate-400 text-lg'>No Minecraft servers found in this directory.</p>"
-                    + "<p class='text-slate-500 text-sm mt-1'>Make sure the path contains subdirectories with server.properties or server JAR files.</p>"
-                    + "</div>");
+            cards.append("<div style='grid-column:1/-1;background:var(--scl);border-radius:32px;padding:8px'>")
+                    .append(M3.empty("search_off", "No Minecraft servers found", "The folder needs subfolders with server.properties or a server jar.")).append("</div>");
         }
-
         for (int i = 0; i < servers.size(); i++) {
             ScannedServer s = servers.get(i);
             String idx = String.valueOf(i);
-            String typeLabel = s.serverType != null && !s.serverType.isBlank() ? esc(s.serverType) : "Unknown";
-            String versionLabel = s.minecraftVersion != null && !s.minecraftVersion.isBlank() ? esc(s.minecraftVersion) : "Unknown";
-            String dashBadge = s.dashInstalled
-                    ? "<span class='px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 text-[11px] font-bold'>Bridge Package Detected</span>"
-                    : "<span class='px-2 py-0.5 rounded-full bg-slate-600/40 text-slate-400 text-[11px] font-bold'>No Bridge Package</span>";
-
-            String borderClass = s.alreadyAdded()
-                    ? "border-emerald-700/50"
-                    : "border-slate-700/70";
-            cards.append("<article class='relative rounded-2xl bg-[#1e293b] border " + borderClass + " shadow-xl p-5 flex flex-col gap-3'>");
-
-            // Preview section
-            cards.append("<div id='scan-preview-").append(idx).append("'>");
-            cards.append("<div class='flex items-start justify-between gap-2'>"
-                    + "<div><h3 class='text-lg font-bold text-white'>").append(esc(s.folderName)).append("</h3>"
-                    + "<p class='text-xs text-slate-400 font-mono mt-0.5'>").append(esc(s.directory)).append("</p></div>"
-                    + "<span class='shrink-0 px-2.5 py-1 rounded-full bg-cyan-500/10 text-cyan-300 text-xs font-bold border border-cyan-500/20'>").append(String.valueOf(s.port)).append("</span>"
-                    + "</div>");
-
-            cards.append("<div class='flex flex-wrap gap-2 mt-1'>"
-                    + "<span class='px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 text-[11px] font-bold'>").append(typeLabel).append("</span>"
-                    + "<span class='px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-300 text-[11px] font-bold'>").append(versionLabel).append("</span>"
-                    + dashBadge);
+            String type = s.serverType() != null && !s.serverType().isBlank() ? esc(s.serverType()) : "Unknown type";
+            String version = s.minecraftVersion() != null && !s.minecraftVersion().isBlank() ? esc(s.minecraftVersion()) : "Unknown version";
+            cards.append("<article style='background:var(--scl);border-radius:32px;padding:20px;display:flex;flex-direction:column;gap:12px'>")
+                    .append("<div id='scan-preview-").append(idx).append("' style='display:flex;flex-direction:column;gap:12px'>")
+                    .append("<div style='display:flex;align-items:center;gap:12px'>").append(M3.shapeIcon(i % 7, 48, s.alreadyAdded() ? "var(--okc)" : "var(--sc2)", s.alreadyAdded() ? "var(--onokc)" : "var(--osc2)", "dns", 24, true))
+                    .append("<div style='flex:1;min-width:0'><div style='font-size:17px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'>").append(esc(s.folderName()))
+                    .append("</div><div style='font:12px \"JetBrains Mono\",monospace;color:var(--onv);overflow-wrap:anywhere'>").append(esc(s.directory())).append("</div></div>")
+                    .append(M3.chip(":" + s.port(), "neutral")).append("</div>")
+                    .append("<div style='display:flex;gap:6px;flex-wrap:wrap'>").append(M3.chip(type, "neutral")).append(M3.chip(version, "neutral"))
+                    .append(s.dashInstalled() ? M3.chip("Bridge detected", "ok") : M3.chip("No bridge", "neutral"))
+                    .append(s.alreadyAdded() ? M3.chip("Already added", "ok") : "").append("</div>");
+            if (s.startCommand() != null && !s.startCommand().isBlank()) {
+                cards.append("<div style='font:12px \"JetBrains Mono\",monospace;padding:8px 12px;border-radius:14px;background:var(--bg);overflow-wrap:anywhere'>").append(esc(s.startCommand())).append("</div>");
+            }
+            if (s.evidence() != null && !s.evidence().isEmpty()) {
+                cards.append("<div style='font-size:12px;color:var(--onv);display:flex;gap:6px;align-items:flex-start'><span class='material-symbols-rounded' style='font-size:16px'>verified</span><span>Recognised by ")
+                        .append(esc(String.join(", ", s.evidence()))).append("</span></div>");
+            }
+            if (s.ramMax() != null && !s.ramMax().isBlank()) {
+                cards.append("<div style='font-size:12px;color:var(--onv)'>RAM ").append(esc(s.ramMax())).append("</div>");
+            }
             if (s.alreadyAdded()) {
-                cards.append("<span class='px-2 py-0.5 rounded-full bg-emerald-600/25 text-emerald-300 text-[11px] font-bold border border-emerald-500/40'>✓ Already Added</span>");
-            }
-            cards.append("</div>");
-
-            if (s.startCommand != null && !s.startCommand.isBlank()) {
-                cards.append("<p class='text-xs text-slate-400 mt-1'>Start: <span class='font-mono text-slate-300'>").append(esc(s.startCommand)).append("</span></p>");
-            }
-            if (s.ramMax != null && !s.ramMax.isBlank()) {
-                cards.append("<p class='text-xs text-slate-400'>RAM: <span class='font-mono text-slate-300'>").append(esc(s.ramMax)).append("</span></p>");
-            }
-
-            if (s.alreadyAdded()) {
-                cards.append("<div class='mt-2 w-full inline-flex justify-center items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-700/40 text-slate-400 border border-slate-600/40 text-sm font-semibold cursor-not-allowed'>"
-                        + "<i data-lucide='check-circle' class='w-4 h-4'></i>Already Added to NeoDash</div>");
+                cards.append("<div style='height:44px;border-radius:22px;background:var(--bg);color:var(--onv);display:flex;align-items:center;justify-content:center;gap:8px;font-weight:600'><span class='material-symbols-rounded' style='font-size:20px'>check_circle</span>Already in NeoDash</div>");
             } else {
-                cards.append("<button type='button' onclick=\"document.getElementById('scan-preview-").append(idx)
-                        .append("').style.display='none';document.getElementById('scan-form-").append(idx)
-                        .append("').style.display='block';\" "
-                        + "class='mt-2 w-full inline-flex justify-center items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/25 hover:bg-emerald-500 hover:text-black transition-colors text-sm font-semibold'>"
-                        + "<i data-lucide='plus' class='w-4 h-4'></i>Add Server</button>");
+                cards.append("<button type='button' data-scan-open='").append(idx).append("' style='height:44px;border:0;border-radius:22px;background:var(--p);color:var(--op);font-weight:600;display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer'><span class='material-symbols-rounded' style='font-size:20px'>add</span>Add to NeoDash</button>");
             }
             cards.append("</div>");
-
             if (!s.alreadyAdded()) {
-                // Add form (hidden by default)
-                cards.append("<div id='scan-form-").append(idx).append("' style='display:none'>");
-                cards.append("<form method='post' action='/scan-servers/add' class='space-y-3'>");
-                cards.append("<input type='hidden' name='scan_dir' value='").append(esc(scanDir)).append("'>");
-                cards.append(formInput("Server Name (required)", "name", "", "Enter a name for this server", true));
-                cards.append(formInput("Directory", "path_to_dir", s.directory, "", false));
-                cards.append(formInput("Server IP Address", "ip_address", "127.0.0.1", "", false));
-                cards.append(formSelect("Runner Type", "runner_type", "SCREEN"));
-                cards.append(formInput("Start Command", "start_command",
-                        s.startCommand != null ? s.startCommand : "./start.sh", "", false));
-                cards.append(formInputNumber("Server Port", "server_port", s.port));
-                cards.append(formInputNumber("Dash/FabricDash Port", "dash_port", s.dashPort > 0 ? s.dashPort : 8080));
-                cards.append(formInputNumber("Bridge API Port", "bridge_port", s.bridgePort > 0 ? s.bridgePort : 8081));
-                cards.append(formInput("Bridge Secret", "bridge_secret",
-                        s.bridgeSecret != null ? s.bridgeSecret : "", "Shared secret", false));
-                cards.append(formToggle("Enable Dash/FabricDash Bridge", "use_plugin_interface", s.dashInstalled()));
-
-                cards.append("<div class='flex flex-wrap items-center gap-2 pt-1'>");
-                cards.append("<button type='submit' class='rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-bold px-5 py-2.5 transition-colors text-sm inline-flex items-center gap-2'>"
-                        + "<i data-lucide='plus' class='w-4 h-4'></i>Add Server</button>");
-                cards.append("<button type='button' onclick=\"document.getElementById('scan-form-").append(idx)
-                        .append("').style.display='none';document.getElementById('scan-preview-").append(idx)
-                        .append("').style.display='block';\" "
-                        + "class='rounded-lg border border-slate-600 bg-[#0f172a] text-slate-300 font-semibold px-5 py-2.5 hover:border-rose-400 hover:text-rose-300 transition-colors text-sm'>Cancel</button>");
-                cards.append("</div>");
-                cards.append("</form>");
-                cards.append("</div>");
+                cards.append("<div id='scan-form-").append(idx).append("' style='display:none'><form method='post' action='/scan-servers/add' style='display:flex;flex-direction:column;gap:16px;margin:0'>")
+                        .append("<input type='hidden' name='scan_dir' value='").append(esc(scanDir)).append("'>")
+                        .append(Nd.grid(
+                                Nd.wide(Nd.field("Name", "<input type='text' name='name' required placeholder='Enter a name for this server'>", null))
+                                        + Nd.wide(Nd.field("Directory", "<input type='text' name='path_to_dir' value='" + esc(s.directory()) + "' spellcheck='false'>", null))
+                                        + Nd.field("IP address", "<input type='text' name='ip_address' value='127.0.0.1'>", null)
+                                        + Nd.field("Runner", "<select name='runner_type'><option value='SCREEN' selected>Screen</option><option value='DOCKER'>Docker</option></select>", null)
+                                        + Nd.wide(Nd.field("Start command", "<input type='text' name='start_command' value='" + esc(s.startCommand() != null ? s.startCommand() : "./start.sh") + "' spellcheck='false'>", null))
+                                        + Nd.field("Game port", "<input type='number' name='server_port' min='1' max='65535' value='" + s.port() + "'>", null)
+                                        + Nd.field("Panel port", "<input type='number' name='dash_port' min='1' max='65535' value='" + (s.dashPort() > 0 ? s.dashPort() : 8080) + "'>", null)
+                                        + Nd.field("Bridge port", "<input type='number' name='bridge_port' min='1' max='65535' value='" + (s.bridgePort() > 0 ? s.bridgePort() : 8081) + "'>", null)
+                                        + Nd.field("Bridge secret", "<input type='text' name='bridge_secret' value='" + esc(s.bridgeSecret() != null ? s.bridgeSecret() : "") + "' placeholder='Shared secret'>", null)
+                                        + Nd.wide(Nd.field("Public panel URL", "<input type='text' name='public_url' placeholder='https://panel.example.com'>", null))))
+                        .append(Nd.toggle("Use the public SSL URL", null, "ssl_enabled", "scan-ssl-" + idx, false, true))
+                        .append(Nd.toggle("Use the Dash bridge", null, "use_plugin_interface", "scan-bridge-" + idx, s.dashInstalled(), true))
+                        .append(Nd.actions("<button type='button' data-scan-close='" + idx + "' style='height:44px;padding:0 18px;border:0;border-radius:22px;background:transparent;color:var(--p);font-weight:600;cursor:pointer'>Cancel</button>"
+                                + M3.button("filled", "add", "Add server", null)))
+                        .append("</form></div>");
             }
-
             cards.append("</article>");
         }
-
-        String content = HtmlTemplate.statsHeader(userId)
-                + "<main class='flex-1 p-6 overflow-auto'>"
-                + "<section class='rounded-3xl bg-glass-surface backdrop-blur-xl border border-glass-border p-6 mb-6'>"
-                + "<div class='flex flex-wrap items-center justify-between gap-4'>"
-                + "<div><h1 class='text-2xl font-bold text-white'>Scan Results</h1>"
-                + "<p class='text-slate-400 mt-1'>Found <strong class='text-white'>" + servers.size() + "</strong> server(s)"
-                + (scanDir.equals("/") ? " across the whole system" : " in <span class='font-mono text-cyan-300'>" + esc(scanDir) + "</span>")
-                + "</p></div>"
-                + "<div class='flex flex-wrap items-center gap-2'>"
-                + "<a href='/scan-servers' class='inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-600 bg-[#0f172a] text-slate-200 hover:border-cyan-400 hover:text-cyan-300 transition-colors text-sm font-semibold'>"
-                + "<i data-lucide='arrow-left' class='w-4 h-4'></i>Scan Again</a>"
-                + "<a href='/' class='inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-600 bg-[#0f172a] text-slate-200 hover:border-cyan-400 hover:text-cyan-300 transition-colors text-sm font-semibold'>"
-                + "<i data-lucide='home' class='w-4 h-4'></i>Dashboard</a>"
-                + "</div>"
-                + "</div>"
-                + "</section>"
-                + messageBlock + errorBlock
-                + "<div class='grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 w-full'>"
-                + cards
-                + "</div>"
+        String where = "/".equals(scanDir) ? "across the whole system" : "in " + esc(scanDir);
+        String content = "<div data-screen-label=\"Scan results\" style=\"display:flex;flex-direction:column;gap:16px\">"
+                + Nd.notice(message, error)
+                + "<div style='display:flex;align-items:center;gap:12px;flex-wrap:wrap'><div style='flex:1;min-width:0;font-size:15px'><b>" + servers.size() + "</b> server" + (servers.size() == 1 ? "" : "s") + " found "
+                + "<span style='color:var(--onv)'>" + where + "</span></div>" + M3.linkButton("tonal", "radar", "Scan again", "/scan-servers", null) + "</div>"
+                + "<div style='display:grid;grid-template-columns:repeat(auto-fill,minmax(min(360px,100%),1fr));gap:16px;align-items:start'>" + cards + "</div>"
                 + permissionErrorsSection(permissionErrors)
-                + "</main>";
-
-        return HtmlTemplate.page("Scan Results", "/", content);
-    }
-
-    private static String formInput(String label, String name, String value, String placeholder, boolean required) {
-        return "<div><label class='block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1'>"
-                + esc(label)
-                + "</label><input type='text' name='" + esc(name)
-                + "' value='" + esc(value)
-                + "' placeholder='" + esc(placeholder)
-                + "' class='w-full rounded-lg bg-[#0f172a] border border-slate-600 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-400/70 focus:border-cyan-400 transition-colors'"
-                + (required ? " required" : "")
-                + "></div>";
-    }
-
-    private static String formInputNumber(String label, String name, int value) {
-        return "<div><label class='block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1'>"
-                + esc(label)
-                + "</label><input type='number' name='" + esc(name)
-                + "' value='" + value
-                + "' class='w-full rounded-lg bg-[#0f172a] border border-slate-600 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-400/70 focus:border-cyan-400 transition-colors'"
-                + " min='1' max='65535'></div>";
-    }
-
-    private static String formSelect(String label, String name, String selected) {
-        return "<div><label class='block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1'>"
-                + esc(label)
-                + "</label><select name='" + esc(name)
-                + "' class='w-full rounded-lg bg-[#0f172a] border border-slate-600 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-400/70 focus:border-cyan-400 transition-colors'>"
-                + "<option value='SCREEN'" + ("SCREEN".equals(selected) ? " selected" : "") + ">SCREEN</option>"
-                + "<option value='DOCKER'" + ("DOCKER".equals(selected) ? " selected" : "") + ">DOCKER</option>"
-                + "</select></div>";
-    }
-
-    private static String formToggle(String label, String name, boolean checked) {
-        return "<div class='rounded-lg border border-slate-700/50 bg-[#0f172a] px-3 py-2'>"
-                + "<label class='flex items-center justify-between gap-3 cursor-pointer'>"
-                + "<span class='text-[11px] font-semibold text-slate-400 uppercase tracking-wider'>" + esc(label) + "</span>"
-                + "<input type='checkbox' class='peer sr-only' name='" + esc(name) + "' value='1'"
-                + (checked ? " checked" : "") + ">"
-                + "<div class='relative h-5 w-9 rounded-full bg-slate-700 transition-colors peer-checked:bg-cyan-500 after:absolute after:start-[2px] after:top-[2px] after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-all peer-checked:after:translate-x-full'></div>"
-                + "</label>"
-                + "</div>";
+                + "</div>"
+                + "<script>(function(){document.querySelectorAll('[data-scan-open]').forEach(function(b){b.addEventListener('click',function(){var i=b.getAttribute('data-scan-open');document.getElementById('scan-preview-'+i).style.display='none';var f=document.getElementById('scan-form-'+i);f.style.display='block';if(!m3.reduced()&&f.animate)f.animate([{opacity:0,transform:'translateY(12px)'},{opacity:1,transform:'none'}],{duration:360,easing:m3.EXP});});});"
+                + "document.querySelectorAll('[data-scan-close]').forEach(function(b){b.addEventListener('click',function(){var i=b.getAttribute('data-scan-close');document.getElementById('scan-form-'+i).style.display='none';document.getElementById('scan-preview-'+i).style.display='flex';});});})();</script>";
+        return HtmlTemplate.page("Scan results", "/scan-servers", content);
     }
 
     private static String permissionErrorsSection(List<String> errors) {
         if (errors == null || errors.isEmpty()) return "";
-        final int PAGE = 10;
-        int total = errors.size();
-
         StringBuilder items = new StringBuilder();
-        for (int i = 0; i < total; i++) {
-            String hidden = i >= PAGE ? " style='display:none'" : "";
-            items.append("<li class='text-xs text-slate-400 font-mono py-1.5 border-b border-slate-700/30 last:border-0 break-all'" + hidden + ">")
-                 .append(esc(errors.get(i)))
-                 .append("</li>");
+        for (String error : errors) {
+            items.append("<li style='font:12px \"JetBrains Mono\",monospace;color:var(--onv);padding:6px 4px;overflow-wrap:anywhere'>").append(esc(error)).append("</li>");
         }
-
-        String showMoreBtn = total > PAGE
-                ? "<div class='flex items-center gap-3 pt-3'>"
-                + "<button type='button' id='perm-show-more' onclick='ndShowMorePerm()' "
-                + "class='text-xs text-amber-300 hover:text-amber-200 border border-amber-700/40 rounded-lg px-3 py-1.5 transition-colors'>"
-                + "Show all (" + (total - PAGE) + " more)</button>"
-                + "<button type='button' id='perm-show-less' onclick='ndShowLessPerm()' style='display:none' "
-                + "class='text-xs text-slate-400 hover:text-slate-300 border border-slate-600/40 rounded-lg px-3 py-1.5 transition-colors'>"
-                + "Show less</button>"
-                + "</div>"
-                : "";
-
-        return "<section class='mt-6 rounded-2xl bg-[#1e293b] border border-amber-700/40 shadow-lg overflow-hidden'>"
-                + "<div class='px-6 py-4 border-b border-amber-700/40 flex items-center justify-between gap-4 cursor-pointer select-none' onclick='ndTogglePermErrors()'>"
-                + "<div class='flex items-center gap-3'>"
-                + "<i data-lucide='lock' class='w-5 h-5 text-amber-400 shrink-0'></i>"
-                + "<div><h2 class='text-base font-semibold text-amber-200'>Inaccessible Paths (" + total + ")</h2>"
-                + "<p class='text-xs text-slate-400 mt-0.5'>These paths were skipped due to permission errors. No servers are missed — only unreadable locations.</p></div>"
-                + "</div>"
-                + "<i data-lucide='chevron-down' class='w-4 h-4 text-slate-400 transition-transform' id='perm-chevron'></i>"
-                + "</div>"
-                + "<div id='perm-list' class='hidden p-4'>"
-                + "<ul class='space-y-0' id='perm-ul'>" + items + "</ul>"
-                + showMoreBtn
-                + "</div>"
-                + "</section>"
-                + "<script>"
-                + "function ndTogglePermErrors(){"
-                + "var l=document.getElementById('perm-list'),c=document.getElementById('perm-chevron');"
-                + "var h=l.classList.toggle('hidden');"
-                + "c.style.transform=h?'':'rotate(180deg)';}"
-                + "function ndShowMorePerm(){"
-                + "document.querySelectorAll('#perm-ul li').forEach(function(e){e.style.display=''});"
-                + "document.getElementById('perm-show-more').style.display='none';"
-                + "document.getElementById('perm-show-less').style.display='';}"
-                + "function ndShowLessPerm(){"
-                + "var p=" + PAGE + ";"
-                + "document.querySelectorAll('#perm-ul li').forEach(function(e,i){e.style.display=(i<p)?'':'none'});"
-                + "document.getElementById('perm-show-less').style.display='none';"
-                + "document.getElementById('perm-show-more').style.display='';}"
-                + "</script>";
-    }
-
-    private static String banner(String text, String color) {
-        if (text == null || text.isBlank()) return "";
-        return "<div class='mb-5 rounded-xl border border-" + color + "-500/35 bg-" + color + "-500/10 px-4 py-3 text-sm text-" + color + "-200'>"
-                + esc(text) + "</div>";
+        return "<details style='background:var(--scl);border-radius:28px;padding:0 20px'><summary style='list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;padding:16px 0;font-weight:600'>"
+                + "<span class='material-symbols-rounded' style='color:var(--warn)'>lock</span><span style='flex:1'>Skipped " + errors.size() + " unreadable path" + (errors.size() == 1 ? "" : "s")
+                + "<span style='display:block;font-size:12px;font-weight:400;color:var(--onv)'>Permission errors only; no readable server was missed.</span></span><span class='material-symbols-rounded'>expand_more</span></summary>"
+                + "<ul style='margin:0;padding:0 0 16px;list-style:none;max-height:320px;overflow-y:auto'>" + items + "</ul></details>";
     }
 
     private static String esc(String text) {
         if (text == null) return "";
-        return text.replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-                .replace("\"", "&quot;")
-                .replace("'", "&#39;");
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;");
     }
 }

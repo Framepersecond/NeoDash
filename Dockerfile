@@ -1,22 +1,28 @@
-FROM eclipse-temurin:21-jdk-alpine
+FROM eclipse-temurin:25-jre-alpine
+
+RUN apk add --no-cache curl procps screen \
+    && addgroup -S -g 10001 neodash \
+    && adduser -S -D -H -u 10001 -G neodash neodash
+
 WORKDIR /app
 
-# Install curl, jq, screen, and procps
-RUN apk add --no-cache curl jq screen procps
+# Build the release JAR before building the image. This keeps the image input
+# immutable and avoids executing an unverified "latest" download at build time.
+ARG JAR_FILE=target/NeoDash-3.0.0.jar
+COPY ${JAR_FILE} /app/app.jar
 
-# Fetch the latest release from the GitHub API and download the JAR
-RUN DOWNLOAD_URL=$(curl -fsSL https://api.github.com/repos/Framepersecond/NeoDash/releases/latest \
-        | jq -r '.assets[] | select(.name | endswith(".jar")) | .browser_download_url') \
-    && [ -n "$DOWNLOAD_URL" ] || { echo "Error: No JAR artifact found in the latest release."; exit 1; } \
-    && echo "Downloading NeoDash from: $DOWNLOAD_URL" \
-    && curl -fSL "$DOWNLOAD_URL" -o app.jar
+RUN test -s /app/app.jar \
+    && mkdir -p /app/data /app/servers \
+    && chown -R neodash:neodash /app
 
-# Create default directories inside the container
-RUN mkdir -p /app/data /app/servers
+ENV NEODASH_DATA_PATH=/app/data \
+    NEODASH_SERVER_PATH=/app/servers
 
-# Set environment variables
-ENV NEODASH_DATA_PATH=/app/data
-ENV NEODASH_SERVER_PATH=/app/servers
+USER 10001:10001
 
-# Start command – PANEL_PORT is passed as a JVM property so the web server uses the configured port
-ENTRYPOINT ["sh", "-c", "exec java -Dneodash.port=${PANEL_PORT:-8080} -jar app.jar"]
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD ["curl", "--fail", "--silent", "http://127.0.0.1:8080/health"]
+
+ENTRYPOINT ["java", "-jar", "/app/app.jar"]

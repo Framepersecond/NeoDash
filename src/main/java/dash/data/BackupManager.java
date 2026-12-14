@@ -200,6 +200,12 @@ public class BackupManager {
             zipFile.stream().forEach(entry -> {
                 try {
                     File destFile = new File(restoreDir, entry.getName());
+                    // Zip-slip guard: entries must stay inside the restore folder.
+                    if (entry.getName().indexOf('\0') >= 0
+                            || !destFile.toPath().toAbsolutePath().normalize()
+                                    .startsWith(restoreDir.toPath().toAbsolutePath().normalize())) {
+                        return;
+                    }
                     if (entry.isDirectory()) {
                         destFile.mkdirs();
                     } else {

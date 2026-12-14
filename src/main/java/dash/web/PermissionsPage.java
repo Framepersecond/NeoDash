@@ -1,75 +1,92 @@
 package dash.web;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
+/** Role permission editor (NeoDash fleet rights) in the M3 design language; view/inspect/preview are one right. */
 public class PermissionsPage {
 
     private static final List<String> KNOWN_PERMISSIONS = List.of(
+            "*",
             "dash.web.stats.read",
             "dash.web.users.manage",
             "dash.web.permissions.manage",
             "dash.web.audit.read",
+            "dash.web.updates.read",
+            "dash.web.updates.write",
             "dash.web.settings.write",
-            "*");
+            "dash.web.tasks.write",
+            "dash.web.staff.read",
+            "dash.web.staff.write",
+            "dash.web.api.tokens.read",
+            "dash.web.api.tokens.write",
+            "dash.web.mcp.read",
+            "dash.web.fleet.write",
+            "dash.web.guardian.read",
+            "dash.web.guardian.export",
+            "dash.web.guardian.import",
+            "dash.web.guardian.cases",
+            "dash.web.guardian.notes",
+            "dash.web.guardian.filters",
+            "dash.web.guardian.rollback",
+            "dash.web.guardian.restore",
+            "dash.web.guardian.purge",
+            "dash.web.guardian.manage");
+
+    /** Rights that are always granted and revoked together with the key (the extra nodes mean the same thing). */
+    private static final Map<String, List<String>> LINKED = Map.of(
+            "dash.web.guardian.read", List.of("dash.web.guardian.inspect", "dash.web.guardian.preview"));
+
+    private static final Map<String, String> GROUP_LABELS = Map.ofEntries(
+            Map.entry("everything", "Everything"), Map.entry("stats", "Fleet dashboard"), Map.entry("users", "Users"),
+            Map.entry("permissions", "Permissions"), Map.entry("audit", "Audit log"), Map.entry("updates", "Updates"),
+            Map.entry("settings", "Settings"), Map.entry("staff", "Maintenance & tickets"), Map.entry("api", "API access"), Map.entry("mcp", "AI access"), Map.entry("fleet", "Fleet warnings"),
+            Map.entry("guardian", "Guardian"), Map.entry("tasks", "Scheduled tasks"));
+
+    private static final Map<String, String> LABELS = Map.ofEntries(
+            Map.entry("*", "Full access to everything"),
+            Map.entry("dash.web.stats.read", "View servers and live stats"),
+            Map.entry("dash.web.users.manage", "Manage users, invites and server access"),
+            Map.entry("dash.web.permissions.manage", "Manage ranks and permissions"),
+            Map.entry("dash.web.audit.read", "View the audit log"),
+            Map.entry("dash.web.updates.read", "View available updates"),
+            Map.entry("dash.web.updates.write", "Install updates"),
+            Map.entry("dash.web.settings.write", "Change NeoDash settings"),
+            Map.entry("dash.web.tasks.write", "Manage scheduled tasks"),
+            Map.entry("dash.web.staff.read", "View maintenance and tickets"),
+            Map.entry("dash.web.staff.write", "Work on maintenance and tickets"),
+            Map.entry("dash.web.api.tokens.read", "Create and manage own API tokens (read scopes)"),
+            Map.entry("dash.web.api.tokens.write", "Create API tokens with write scopes"),
+            Map.entry("dash.web.mcp.read", "Open AI access (MCP) and see its call log"),
+            Map.entry("dash.web.fleet.write", "Snooze fleet warnings and run a fleet check"),
+            Map.entry("dash.web.guardian.read", "View and inspect Guardian history"),
+            Map.entry("dash.web.guardian.export", "Export Guardian logs as CSV"),
+            Map.entry("dash.web.guardian.import", "Import history from CoreProtect"),
+            Map.entry("dash.web.guardian.cases", "Create and manage cases"),
+            Map.entry("dash.web.guardian.notes", "Keep the player watchlist"),
+            Map.entry("dash.web.guardian.filters", "Save searches"),
+            Map.entry("dash.web.guardian.rollback", "Roll back changes"),
+            Map.entry("dash.web.guardian.restore", "Restore rolled-back changes"),
+            Map.entry("dash.web.guardian.purge", "Delete Guardian history"),
+            Map.entry("dash.web.guardian.manage", "Manage protected regions and alert rules"));
 
     public static String render(long currentUserId, Map<String, List<String>> rolePermissions, Map<String, Integer> roleValues,
             String selectedRole, String message, boolean isMainAdmin, int actorRoleValue) {
-        Map<String, List<String>> safeRolePermissions = rolePermissions == null ? Map.of() : rolePermissions;
-        Map<String, Integer> safeRoleValues = roleValues == null ? Map.of() : roleValues;
-
-        List<String> roles = new ArrayList<>(safeRolePermissions.keySet());
+        rolePermissions = rolePermissions == null ? Map.of() : rolePermissions;
+        roleValues = roleValues == null ? Map.of() : roleValues;
+        List<String> roles = new ArrayList<>(rolePermissions.keySet());
         roles.sort(String::compareToIgnoreCase);
-
-        if (selectedRole == null || selectedRole.isBlank() || !safeRolePermissions.containsKey(selectedRole)) {
+        if (selectedRole == null || selectedRole.isBlank() || !rolePermissions.containsKey(selectedRole)) {
             selectedRole = roles.isEmpty() ? "" : roles.get(0);
         }
-
-        List<String> activePermissions = safeRolePermissions.getOrDefault(selectedRole, List.of());
+        List<String> activePermissions = rolePermissions.getOrDefault(selectedRole, List.of());
         boolean editingAdminRole = "ADMIN".equalsIgnoreCase(selectedRole);
-        int selectedRoleValue = safeRoleValues.getOrDefault(selectedRole == null ? "" : selectedRole.toUpperCase(), 0);
+        int selectedRoleValue = roleValues.getOrDefault(selectedRole == null ? "" : selectedRole.toUpperCase(Locale.ROOT), 0);
         boolean hierarchyReadOnly = !isMainAdmin && selectedRoleValue >= actorRoleValue;
-        boolean readOnlyRole = "MAIN_ADMIN".equalsIgnoreCase(selectedRole)
-                || (editingAdminRole && !isMainAdmin)
-                || hierarchyReadOnly;
-
-        StringBuilder roleLinks = new StringBuilder();
-        for (String role : roles) {
-            boolean active = role.equalsIgnoreCase(selectedRole);
-            roleLinks.append("<a href='/permissions?role=").append(encodeQuery(role))
-                    .append("' class='block p-3 rounded-xl border transition-all ")
-                    .append(active
-                            ? "bg-cyan-900/40 border-cyan-700/50 text-cyan-300"
-                            : "bg-[#0f172a] border-slate-700/60 text-slate-300 hover:bg-slate-800/50 hover:border-slate-600")
-                    .append("'>")
-                    .append("<p class='font-semibold'>").append(escapeHtml(role)).append("</p>")
-                    .append("<p class='text-xs ").append(active ? "text-cyan-200" : "text-slate-500").append("'>")
-                    .append(safeRolePermissions.getOrDefault(role, List.of()).size()).append(" active permissions • value ")
-                    .append(safeRoleValues.getOrDefault(role, 0)).append("</p>")
-                    .append("</a>");
-        }
-
-        StringBuilder shelf = new StringBuilder();
-        for (String permission : KNOWN_PERMISSIONS) {
-            boolean isActive = activePermissions.contains(permission);
-            shelf.append("<button type='button' data-permission='").append(escapeHtml(permission))
-                    .append("' data-active='").append(isActive)
-                    .append("' class='perm-book px-3 py-2 rounded-xl border text-left font-mono text-xs transition-all ")
-                    .append(isActive
-                            ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
-                            : "bg-[#0f172a] border-slate-700 text-slate-300 hover:border-slate-500")
-                    .append("'>")
-                    .append(escapeHtml(permission))
-                    .append("</button>");
-        }
-
-        String messageHtml = "";
-        if (message != null && !message.isBlank()) {
-            messageHtml = "<div class='mb-4 p-3 rounded-lg border text-sm " + messageBannerClasses(message) + "'>"
-                    + escapeHtml(message) + "</div>";
-        }
-
+        boolean readOnlyRole = "MAIN_ADMIN".equalsIgnoreCase(selectedRole) || (editingAdminRole && !isMainAdmin) || hierarchyReadOnly;
         String readOnlyReason = "";
         if (editingAdminRole && !isMainAdmin) {
             readOnlyReason = "Only the MAIN_ADMIN account can modify ADMIN role permissions.";
@@ -79,206 +96,109 @@ public class PermissionsPage {
             readOnlyReason = "MAIN_ADMIN is a system role and is not editable.";
         }
 
-        String controls = "<div class='rounded-xl border border-slate-700/60 bg-[#0f172a] p-4'>"
-                + "<h3 class='text-sm uppercase tracking-wider text-slate-400 mb-3'>Edit Permissions</h3>"
-                + "<div class='flex flex-wrap gap-2 mb-3'>"
-                + "<button id='mode-add' type='button'" + (readOnlyRole ? " disabled" : "")
-                + " class='px-4 py-2 rounded-lg bg-cyan-900/40 text-cyan-300 border border-cyan-700/40 text-sm font-semibold"
-                + (readOnlyRole ? " opacity-50 cursor-not-allowed" : "") + "'>Add Permission</button>"
-                + "<button id='mode-remove' type='button'" + (readOnlyRole ? " disabled" : "")
-                + " class='px-4 py-2 rounded-lg bg-rose-500/10 text-rose-300 border border-rose-500/30 text-sm font-semibold"
-                + (readOnlyRole ? " opacity-50 cursor-not-allowed" : "") + "'>Remove Permission</button>"
-                + "</div>"
-                + "<p class='text-xs text-slate-500'>Green = active. Blue = mark for add. Red = mark for removal.</p>"
-                + (readOnlyReason.isBlank() ? ""
-                        : "<p class='text-xs text-amber-200 mt-2'>" + readOnlyReason + "</p>")
-                + "</div>";
+        StringBuilder html = new StringBuilder(24_000);
+        html.append("<div data-screen-label=\"Permissions\" style=\"display:grid;grid-template-columns:minmax(260px,320px) minmax(0,1fr);gap:16px;align-items:start\" class=\"perm-layout\">")
+                .append("<style>@media(max-width:900px){.perm-layout{grid-template-columns:1fr!important}}.perm-row.is-pending{background:var(--tc)!important;color:var(--otc)}.perm-row.is-pending .perm-state{display:inline-flex!important}</style>");
 
-        String saveForm = "<form id='permissions-form' action='/permissions/update' method='post' class='mt-4 flex items-center gap-3'>"
-                        + "<input type='hidden' name='role' value='" + escapeHtml(selectedRole) + "'>"
-                        + "<input type='hidden' id='add-perms' name='add_permissions' value=''>"
-                        + "<input type='hidden' id='remove-perms' name='remove_permissions' value=''>"
-                        + "<button type='submit'" + (readOnlyRole ? " disabled" : "")
-                        + " class='px-4 py-2 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-sm font-semibold hover:bg-emerald-500/30"
-                        + (readOnlyRole ? " opacity-50 cursor-not-allowed" : "") + "'>Save</button>"
-                        + "<span id='selection-info' class='text-xs text-slate-500'>No pending changes</span>"
-                        + "</form>";
-
-        boolean systemRole = "ADMIN".equalsIgnoreCase(selectedRole) || "MODERATOR".equalsIgnoreCase(selectedRole);
-        boolean canDeleteSelectedRole = !readOnlyRole && !systemRole && selectedRole != null && !selectedRole.isBlank();
-        String selectedRoleManagement = selectedRole == null || selectedRole.isBlank() ? ""
-                : "<div class='rounded-xl border border-slate-700/60 bg-[#0f172a] p-4 mt-4'>"
-                        + "<h3 class='text-sm uppercase tracking-wider text-slate-400 mb-3'>Rank Value</h3>"
-                        + "<form action='/permissions/update' method='post' class='flex items-end gap-2 mb-3'>"
-                        + "<input type='hidden' name='role' value='" + escapeHtml(selectedRole) + "'>"
-                        + "<div class='flex-1'>"
-                        + "<label class='text-xs text-slate-500 block mb-1'>Value (higher = stronger)</label>"
-                        + "<input type='number' name='value' min='0' max='1000000' value='" + selectedRoleValue + "'"
-                        + (readOnlyRole ? " disabled" : "")
-                        + " class='w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 text-sm text-white"
-                        + (readOnlyRole ? " opacity-50 cursor-not-allowed" : "") + "'>"
-                        + "</div>"
-                        + "<button" + (readOnlyRole ? " disabled" : "")
-                        + " class='px-3 py-2 rounded bg-primary/20 text-primary text-xs font-semibold"
-                        + (readOnlyRole ? " opacity-50 cursor-not-allowed" : "") + "'>Update</button>"
-                        + "</form>"
-                        + "<form action='/permissions/delete' method='post' onsubmit=\"return confirm('Delete rank " + escapeHtml(selectedRole)
-                        + "?');\">"
-                        + "<input type='hidden' name='role' value='" + escapeHtml(selectedRole) + "'>"
-                        + "<button" + (canDeleteSelectedRole ? "" : " disabled")
-                        + " class='px-3 py-1.5 rounded bg-rose-500/20 text-rose-300 text-xs font-semibold"
-                        + (canDeleteSelectedRole ? " hover:bg-rose-500/30" : " opacity-50 cursor-not-allowed")
-                        + "'>Delete Rank</button>"
-                        + "</form>"
-                        + (systemRole ? "<p class='text-[11px] text-slate-500 mt-2'>System ranks cannot be deleted.</p>" : "")
-                        + "</div>";
-
-        String presetOptions = "<option value='MODERATOR'>MODERATOR</option>"
-                + (isMainAdmin ? "<option value='ADMIN'>ADMIN</option>" : "");
-        String adminPresetHint = isMainAdmin
-                ? ""
-                : "<p class='text-[11px] text-amber-300/80 mt-1'>Only MAIN_ADMIN can use the ADMIN preset.</p>";
-
-        String createRoleCard = "<div class='rounded-2xl bg-glass-surface backdrop-blur-xl border border-glass-border p-4 mt-4'>"
-                + "<h3 class='text-sm font-bold uppercase tracking-wider text-white mb-3'>Create Custom Rank</h3>"
-                + "<form id='create-role-form' action='/permissions/create' method='post' class='space-y-3'>"
-                + "<div>"
-                + "<label class='text-xs text-slate-400 block mb-1'>Rank Name</label>"
-                + "<input id='role-name-input' name='role_name' required maxlength='64' placeholder='e.g. BUILDER TEAM' class='w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-primary outline-none'>"
-                + "<p class='text-[11px] text-slate-500 mt-1'>Any name is allowed (max 64 chars). Spaces and dots become underscores.</p>"
-                + "<p class='text-[11px] text-slate-500 mt-1'>Saved as: <span id='role-name-preview' class='font-mono text-slate-300'>-</span></p>"
-                + "<p id='role-name-hint' class='text-[11px] text-slate-500 mt-1'>Enter a rank name.</p>"
-                + "</div>"
-                + "<div>"
-                + "<label class='text-xs text-slate-400 block mb-1'>Preset</label>"
-                + "<select name='preset' class='w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 text-sm text-white'>"
-                + presetOptions
-                + "</select>"
-                + adminPresetHint
-                + "</div>"
-                + "<button id='create-role-btn' class='w-full px-4 py-2 rounded-lg bg-primary text-black text-sm font-semibold hover:bg-white transition-colors'>Create Rank</button>"
-                + "<p id='create-role-status' class='hidden text-[11px] text-slate-400'>Creating rank...</p>"
-                + "</form>"
-                + "</div>";
-
-        String content = HtmlTemplate.statsHeader(currentUserId)
-                + "<main class='flex-1 p-6 overflow-auto'>"
-                + "<div class='grid grid-cols-1 xl:grid-cols-4 gap-6'>"
-                + "<aside class='xl:col-span-1 rounded-2xl bg-[#1e293b] border border-slate-700/70 p-4 shadow-lg'>"
-                + "<h2 class='text-sm font-bold uppercase tracking-wider text-white mb-3'>Roles</h2>"
-                + "<div class='flex flex-col gap-2'>" + roleLinks + "</div>"
-                + createRoleCard
-                + "</aside>"
-                + "<section class='xl:col-span-3 rounded-2xl bg-[#1e293b] border border-slate-700/70 p-5 shadow-lg'>"
-                + "<div class='flex items-center justify-between mb-4'>"
-                + "<h2 class='text-xl font-bold text-white'>Permissions - " + escapeHtml(selectedRole) + "</h2>"
-                + "<span class='text-xs text-slate-500'>Select permission pills to stage changes</span>"
-                + "</div>"
-                + messageHtml
-                + "<div id='permission-shelf' class='grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 max-h-[480px] overflow-y-auto console-scrollbar pr-1'>"
-                + shelf + "</div>"
-                + "<div class='mt-6 flex items-end justify-between gap-3'>"
-                + controls
-                + "<div class='w-full md:min-w-60 md:w-auto'>" + saveForm + "</div>"
-                + "</div>"
-                + selectedRoleManagement
-                + "</section>"
-                + "</div>"
-                + "</main>"
-                + HtmlTemplate.statsScript()
-                + "<script>"
-                + "let mode='add';"
-                + "const toAdd=new Set();"
-                + "const toRemove=new Set();"
-                + "const addBtn=document.getElementById('mode-add');"
-                + "const removeBtn=document.getElementById('mode-remove');"
-                + "const saveAdd=document.getElementById('add-perms');"
-                + "const saveRemove=document.getElementById('remove-perms');"
-                + "const info=document.getElementById('selection-info');"
-                + "const roleNameInput=document.getElementById('role-name-input');"
-                + "const roleNamePreview=document.getElementById('role-name-preview');"
-                + "const roleNameHint=document.getElementById('role-name-hint');"
-                + "const createRoleForm=document.getElementById('create-role-form');"
-                + "const createRoleBtn=document.getElementById('create-role-btn');"
-                + "const createRoleStatus=document.getElementById('create-role-status');"
-                + "function refreshInfo(){if(!info)return;info.textContent='Add: '+toAdd.size+' / Remove: '+toRemove.size;}"
-                + "function normalizeRoleName(v){return (v||'').trim().replace(/\\s+/g,'_').replace(/\\./g,'_').toUpperCase();}"
-                + "function refreshRolePreview(){"
-                + "if(!roleNameInput||!roleNamePreview||!roleNameHint)return;"
-                + "const normalized=normalizeRoleName(roleNameInput.value);"
-                + "roleNamePreview.textContent=normalized||'-';"
-                + "roleNameHint.className='text-[11px] mt-1';"
-                + "if(!normalized){roleNameHint.classList.add('text-slate-500');roleNameHint.textContent='Role name cannot be empty after normalization.';return;}"
-                + "if(normalized.length>64){roleNameHint.classList.add('text-rose-300');roleNameHint.textContent='Normalized role is too long ('+normalized.length+'/64).';return;}"
-                + "roleNameHint.classList.add('text-emerald-300');roleNameHint.textContent='Name is valid and will be saved exactly as shown above.';"
-                + "}"
-                + "function markButtons(){"
-                + "document.querySelectorAll('.perm-book').forEach(b=>{"
-                + "const p=b.dataset.permission;const active=b.dataset.active==='true';"
-                + "b.classList.remove('bg-blue-500/20','border-blue-500/40','text-blue-200','bg-rose-500/20','border-rose-500/40','text-rose-200');"
-                + "if(active){b.classList.add('bg-emerald-500/20','border-emerald-500/40','text-emerald-300');}"
-                + "else{b.classList.add('bg-slate-900/70','border-slate-700','text-slate-300');}"
-                + "if(toAdd.has(p)){b.classList.remove('bg-slate-900/70','border-slate-700','text-slate-300');b.classList.add('bg-blue-500/20','border-blue-500/40','text-blue-200');}"
-                + "if(toRemove.has(p)){b.classList.add('bg-rose-500/20','border-rose-500/40','text-rose-200');}"
-                + "});"
-                + "refreshInfo();"
-                + "}"
-                + "if(addBtn){addBtn.addEventListener('click',()=>{mode='add';addBtn.classList.add('ring-2','ring-primary/40');removeBtn.classList.remove('ring-2','ring-rose-500/30');});}"
-                + "if(removeBtn){removeBtn.addEventListener('click',()=>{mode='remove';removeBtn.classList.add('ring-2','ring-rose-500/30');addBtn.classList.remove('ring-2','ring-primary/40');});}"
-                + "document.querySelectorAll('.perm-book').forEach(btn=>btn.addEventListener('click',()=>{"
-                + "if(" + readOnlyRole + ") return;"
-                + "const perm=btn.dataset.permission;const active=btn.dataset.active==='true';"
-                + "if(mode==='add'&&!active){if(toAdd.has(perm)){toAdd.delete(perm);}else{toAdd.add(perm);}toRemove.delete(perm);}"
-                + "if(mode==='remove'&&active){if(toRemove.has(perm)){toRemove.delete(perm);}else{toRemove.add(perm);}toAdd.delete(perm);}"
-                + "markButtons();"
-                + "}));"
-                + "const form=document.getElementById('permissions-form');"
-                + "if(form){form.addEventListener('submit',()=>{saveAdd.value=[...toAdd].join(',');saveRemove.value=[...toRemove].join(',');});}"
-                + "if(roleNameInput){roleNameInput.addEventListener('input',refreshRolePreview);}"
-                + "if(createRoleForm&&createRoleBtn){createRoleForm.addEventListener('submit',()=>{createRoleBtn.disabled=true;createRoleBtn.classList.add('opacity-60','cursor-not-allowed');createRoleBtn.textContent='Creating...';if(createRoleStatus){createRoleStatus.classList.remove('hidden');}});}"
-                + "markButtons();"
-                + "refreshRolePreview();"
-                + "</script>";
-
-        return HtmlTemplate.page("Permissions", "/permissions", content);
-    }
-
-    private static String encodeQuery(String value) {
-        return java.net.URLEncoder.encode(value == null ? "" : value, java.nio.charset.StandardCharsets.UTF_8);
-    }
-
-    private static String escapeHtml(String text) {
-        if (text == null) {
-            return "";
+        // Roles column
+        StringBuilder roleList = new StringBuilder("<nav style=\"display:flex;flex-direction:column;gap:2px\">");
+        for (String role : roles) {
+            boolean active = role.equalsIgnoreCase(selectedRole);
+            roleList.append("<a href=\"/permissions?role=").append(M3.esc(java.net.URLEncoder.encode(role, java.nio.charset.StandardCharsets.UTF_8))).append("\" data-m3-soft class=\"m3b\" style=\"min-height:56px;border-radius:28px;padding:8px 16px;display:flex;align-items:center;gap:12px;background:")
+                    .append(active ? "var(--sc2)" : "transparent").append(";color:").append(active ? "var(--osc2)" : "var(--on)").append("\"").append(active ? "" : " style-hover=\"background:var(--sch)\"")
+                    .append("><span class=\"material-symbols-rounded\" style=\"font-variation-settings:'FILL' ").append(active ? "1" : "0").append("\">badge</span><span style=\"flex:1;min-width:0\"><span style=\"display:block;font-weight:").append(active ? "700" : "600")
+                    .append(";overflow-wrap:anywhere\">").append(M3.esc(role)).append("</span><span style=\"display:block;font-size:12px;opacity:.8\">").append(rolePermissions.getOrDefault(role, List.of()).size())
+                    .append(" permissions · value ").append(roleValues.getOrDefault(role, 0)).append("</span></span></a>");
         }
-        return text.replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-                .replace("\"", "&quot;")
-                .replace("'", "&#39;");
-    }
+        roleList.append("</nav>");
+        String presetOptions = "<option value='MODERATOR'>MODERATOR</option>" + (isMainAdmin ? "<option value='ADMIN'>ADMIN</option>" : "");
+        html.append("<div style=\"display:flex;flex-direction:column;gap:16px;min-width:0\">")
+                .append(M3.section("groups", "Roles", M3.chip(String.valueOf(roles.size()), "neutral"), roleList.toString()))
+                .append(M3.section("add_moderator", "Create custom rank", null,
+                        "<form id=\"create-role-form\" action=\"/permissions/create\" method=\"post\" style=\"display:flex;flex-direction:column;gap:16px;margin:4px 0 0\">"
+                                + M3.field("Rank name", "<input id=\"role-name-input\" name=\"role_name\" required maxlength=\"64\" autocomplete=\"off\" placeholder=\"e.g. BUILDER TEAM\">", null)
+                                + "<div id=\"role-name-row\" hidden style=\"font-size:12px;color:var(--onv);margin-top:-8px;padding:0 4px\">Saved as <span id=\"role-name-preview\" style=\"font-family:'JetBrains Mono',monospace;color:var(--on)\">-</span> · <span id=\"role-name-hint\">Enter a rank name.</span></div>"
+                                + M3.field("Preset", "<select name=\"preset\">" + presetOptions + "</select>", null)
+                                + (isMainAdmin ? "" : "<div style=\"font-size:12px;color:var(--warn)\">Only the MAIN_ADMIN can use the ADMIN preset.</div>")
+                                + "<div style=\"display:flex;justify-content:flex-end\">" + M3.button("filled", "add", "Create rank", "id=\"create-role-btn\"") + "</div></form>"))
+                .append("</div>");
 
-    private static String messageBannerClasses(String message) {
-        if (message == null || message.isBlank()) {
-            return "bg-sky-900/40 text-sky-300 border-sky-700/50";
+        // Permissions column
+        Map<String, List<String>> groups = new LinkedHashMap<>();
+        for (String permission : KNOWN_PERMISSIONS) {
+            String key = permission.equals("*") ? "everything" : permission.substring("dash.web.".length()).split("\\.")[0];
+            groups.computeIfAbsent(key, k -> new ArrayList<>()).add(permission);
         }
-        String lower = message.toLowerCase(java.util.Locale.ROOT);
-        if (containsAny(lower, "success", "created", "updated", "deleted")) {
-            return "bg-emerald-900/40 text-emerald-400 border-emerald-700/50";
-        }
-        if (containsAny(lower, "error", "failed", "cannot", "invalid")) {
-            return "bg-red-900/40 text-red-400 border-red-700/50";
-        }
-        return "bg-sky-900/40 text-sky-300 border-sky-700/50";
-    }
-
-    private static boolean containsAny(String text, String... tokens) {
-        for (String token : tokens) {
-            if (text.contains(token)) {
-                return true;
+        StringBuilder shelf = new StringBuilder();
+        for (Map.Entry<String, List<String>> group : groups.entrySet()) {
+            shelf.append("<div data-perm-group style=\"display:flex;flex-direction:column;gap:2px\"><div style=\"padding:12px 12px 4px;font-size:12px;font-weight:600;letter-spacing:.6px;color:var(--onv);text-transform:uppercase\">")
+                    .append(M3.esc(GROUP_LABELS.getOrDefault(group.getKey(), group.getKey()))).append("</div>");
+            for (String permission : group.getValue()) {
+                boolean on = activePermissions.contains(permission);
+                List<String> also = LINKED.getOrDefault(permission, List.of());
+                List<String> alsoOn = new ArrayList<>();
+                for (String extra : also) if (activePermissions.contains(extra)) alsoOn.add(extra);
+                String label = LABELS.getOrDefault(permission, permission);
+                shelf.append("<div class=\"perm-row\" data-permission=\"").append(permission).append("\" data-active=\"").append(on)
+                        .append("\" data-also=\"").append(String.join(",", also)).append("\" data-also-on=\"").append(String.join(",", alsoOn))
+                        .append("\" data-search=\"").append(M3.esc((label + " " + permission + " " + String.join(" ", also)).toLowerCase(Locale.ROOT)))
+                        .append("\" style=\"display:flex;align-items:center;gap:12px;padding:8px 12px;border-radius:20px;transition:background .2s\" style-hover=\"background:var(--sch)\">")
+                        .append("<span style=\"flex:1;min-width:0\"><span style=\"display:block;font-size:14px;font-weight:600;line-height:20px\">").append(M3.esc(label))
+                        .append("</span><span style=\"display:block;font:500 12px/16px 'JetBrains Mono',monospace;color:var(--onv);overflow-wrap:anywhere\">").append(permission)
+                        .append(also.isEmpty() ? "" : " + " + also.size() + " linked").append("</span></span>")
+                        .append("<span class=\"perm-state\" style=\"display:none;height:22px;padding:0 8px;border-radius:8px;background:var(--otc);color:var(--tc);font-size:12px;font-weight:700;align-items:center\">pending</span>")
+                        .append(M3.switchButton(on, "Toggle " + label, readOnlyRole ? "disabled" : "data-m3-manual data-perm-switch", false)).append("</div>");
             }
+            shelf.append("</div>");
         }
-        return false;
+        String presets = "<div style=\"display:flex;gap:8px;flex-wrap:wrap\">"
+                + M3.button("tonal", "visibility", "Guardian read", "type=\"button\" data-guardian-preset=\"read\"" + (readOnlyRole ? " disabled" : ""))
+                + M3.button("tonal", "travel_explore", "Guardian investigator", "type=\"button\" data-guardian-preset=\"investigator\"" + (readOnlyRole ? " disabled" : ""))
+                + M3.button("tonal", "shield", "Guardian admin", "type=\"button\" data-guardian-preset=\"admin\"" + (readOnlyRole ? " disabled" : ""))
+                + "</div>";
+        String save = "<form id=\"permissions-form\" action=\"/permissions/update\" method=\"post\" style=\"display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0\">"
+                + M3.hidden("role", selectedRole) + "<input type=\"hidden\" id=\"add-perms\" name=\"add_permissions\" value=\"\"><input type=\"hidden\" id=\"remove-perms\" name=\"remove_permissions\" value=\"\">"
+                + "<span id=\"selection-info\" style=\"flex:1;font-size:13px;color:var(--onv)\">No pending changes</span>"
+                + M3.button("text", "undo", "Reset", "type=\"button\" id=\"perm-reset\"" + (readOnlyRole ? " disabled" : ""))
+                + M3.button("filled", "save", "Save changes", "id=\"perm-save\"" + (readOnlyRole ? " disabled" : "")) + "</form>";
+        html.append("<div style=\"display:flex;flex-direction:column;gap:16px;min-width:0\">")
+                .append(M3.section("menu_book", "Permissions · " + M3.esc(selectedRole), M3.chip(activePermissions.size() + " active", "ok") + M3.chip("value " + selectedRoleValue, "neutral"),
+                        Nd.notice(message, null) + (readOnlyReason.isBlank() ? "" : M3.banner("lock", M3.esc(readOnlyReason), "warn"))
+                                + "<label style=\"display:flex;align-items:center;gap:8px;height:48px;padding:0 16px;border-radius:24px;border:1px solid var(--ol);color:var(--onv);box-sizing:border-box\"><span class=\"material-symbols-rounded\" style=\"font-size:20px\">search</span><input id=\"perm-filter\" type=\"search\" aria-label=\"Filter rights\" placeholder=\"Filter rights…\" autocomplete=\"off\" style=\"border:0;background:none;outline:none;color:var(--on);font-size:15px;flex:1;min-width:0;padding:0;box-shadow:none\"></label>"
+                                + presets
+                                + "<div id=\"permission-shelf\" style=\"display:grid;grid-template-columns:repeat(auto-fill,minmax(min(340px,100%),1fr));gap:4px 16px;max-height:560px;overflow-y:auto\">" + shelf + "</div>"
+                                + "<div id=\"perm-empty\" hidden role=\"status\" style=\"padding:32px;text-align:center;color:var(--onv)\">No rights match this filter.</div>"
+                                + save));
+        if (selectedRole != null && !selectedRole.isBlank()) {
+            boolean systemRole = "ADMIN".equalsIgnoreCase(selectedRole) || "MODERATOR".equalsIgnoreCase(selectedRole);
+            boolean canDelete = !readOnlyRole && !systemRole;
+            html.append(M3.section("military_tech", "Rank value", null,
+                    "<div style=\"font-size:13px;color:var(--onv)\">Higher values outrank lower ones. Operators can only manage ranks below their own value.</div>"
+                            + "<form action=\"/permissions/update\" method=\"post\" style=\"display:flex;gap:8px;align-items:center;margin:0;flex-wrap:wrap\">" + M3.hidden("role", selectedRole)
+                            + "<div style=\"flex:1;min-width:160px\">" + M3.field("Value", "<input type=\"number\" name=\"value\" min=\"0\" max=\"1000000\" value=\"" + selectedRoleValue + "\"" + (readOnlyRole ? " disabled" : "") + ">", null) + "</div>"
+                            + M3.button("tonal", "save", "Update", readOnlyRole ? "disabled" : null) + "</form>"
+                            + "<div style=\"display:flex;align-items:center;gap:12px;flex-wrap:wrap\"><span style=\"flex:1;font-size:12px;color:var(--onv)\">" + (systemRole ? "System ranks cannot be deleted." : "") + "</span>"
+                            + "<form action=\"/permissions/delete\" method=\"post\" class=\"m3-inline\" " + M3.confirm("delete", "Delete the rank " + selectedRole + "?", "Users with this rank lose its permissions.", "Delete rank", true) + ">"
+                            + M3.hidden("role", selectedRole) + M3.button("danger", "delete", "Delete rank", canDelete ? null : "disabled") + "</form>" + "</div>"));
+        }
+        html.append("</div></div>");
+        html.append("<script>(function(){var ro=").append(readOnlyRole).append(",toAdd=new Set(),toRemove=new Set();\n")
+                .append("var presets={read:['dash.web.guardian.read','dash.web.guardian.inspect','dash.web.guardian.preview'],investigator:['dash.web.guardian.read','dash.web.guardian.inspect','dash.web.guardian.preview','dash.web.guardian.export','dash.web.guardian.cases','dash.web.guardian.notes','dash.web.guardian.filters'],admin:['dash.web.guardian.read','dash.web.guardian.export','dash.web.guardian.import','dash.web.guardian.inspect','dash.web.guardian.preview','dash.web.guardian.cases','dash.web.guardian.notes','dash.web.guardian.filters','dash.web.guardian.rollback','dash.web.guardian.restore','dash.web.guardian.purge','dash.web.guardian.manage']};\n")
+                .append("var rows=[].slice.call(document.querySelectorAll('.perm-row')),info=document.getElementById('selection-info');\n")
+                .append("function sync(){rows.forEach(function(r){var p=r.dataset.permission,active=r.dataset.active==='true',on=toAdd.has(p)?true:toRemove.has(p)?false:active,sw=r.querySelector('.m3-switch');sw.classList.toggle('is-on',on);sw.setAttribute('aria-checked',String(on));r.classList.toggle('is-pending',[p].concat((r.dataset.also||'').split(',').filter(Boolean)).some(function(x){return toAdd.has(x)||toRemove.has(x);}));});\n")
+                .append(" var n=rows.filter(function(r){return r.classList.contains('is-pending');}).length;info.textContent=n?('Pending: '+n+(n===1?' change':' changes')+' · save to apply'):'No pending changes';info.style.color=n?'var(--t)':'var(--onv)';}\n")
+                .append("function one(p,active,want){toAdd.delete(p);toRemove.delete(p);if(want&&!active)toAdd.add(p);if(!want&&active)toRemove.add(p);}\n")
+                .append("function flip(p,want){var r=rows.find(function(x){return x.dataset.permission===p;});if(!r)return;one(p,r.dataset.active==='true',want);var on=(r.dataset.alsoOn||'').split(',');(r.dataset.also||'').split(',').filter(Boolean).forEach(function(q){one(q,on.indexOf(q)>=0,want);});}\n")
+                .append("rows.forEach(function(r){var sw=r.querySelector('[data-perm-switch]');if(!sw)return;sw.addEventListener('click',function(){var p=r.dataset.permission,active=r.dataset.active==='true',cur=toAdd.has(p)?true:toRemove.has(p)?false:active;flip(p,!cur);sync();});});\n")
+                .append("[].forEach.call(document.querySelectorAll('[data-guardian-preset]'),function(b){b.addEventListener('click',function(){if(ro)return;(presets[b.dataset.guardianPreset]||[]).forEach(function(p){flip(p,true);});sync();m3.toast('Preset staged — save to apply');});});\n")
+                .append("var reset=document.getElementById('perm-reset');if(reset)reset.addEventListener('click',function(){toAdd.clear();toRemove.clear();sync();});\n")
+                .append("var form=document.getElementById('permissions-form');if(form)form.addEventListener('submit',function(){document.getElementById('add-perms').value=Array.from(toAdd).join(',');document.getElementById('remove-perms').value=Array.from(toRemove).join(',');});\n")
+                .append("var filter=document.getElementById('perm-filter');if(filter)filter.addEventListener('input',function(){var t=filter.value.trim().toLowerCase();rows.forEach(function(r){r.style.display=!t||(r.dataset.search||r.dataset.permission).indexOf(t)>=0?'':'none';});[].forEach.call(document.querySelectorAll('[data-perm-group]'),function(g){var any=[].some.call(g.querySelectorAll('.perm-row'),function(r){return r.style.display!=='none';});g.style.display=any?'':'none';});var pe=document.getElementById('perm-empty');if(pe)pe.hidden=rows.some(function(r){return r.style.display!=='none';});});\n")
+                .append("var input=document.getElementById('role-name-input'),preview=document.getElementById('role-name-preview'),hint=document.getElementById('role-name-hint');\n")
+                .append("function norm(v){return (v||'').trim().replace(/\\s+/g,'_').replace(/\\./g,'_').toUpperCase();}\n")
+                .append("function prev(){if(!input)return;var n=norm(input.value),row=document.getElementById('role-name-row');if(row)row.hidden=!n;preview.textContent=n||'-';if(!n){hint.textContent='Enter a rank name.';hint.style.color='var(--onv)';}else if(n.length>64){hint.textContent='Too long ('+n.length+'/64).';hint.style.color='var(--e)';}else{hint.textContent='Valid name.';hint.style.color='var(--ok)';}}\n")
+                .append("if(input){input.addEventListener('input',prev);prev();}\n")
+                .append("sync();})();</script>");
+        return HtmlTemplate.page("Permissions", "/permissions", html.toString());
     }
 }
-

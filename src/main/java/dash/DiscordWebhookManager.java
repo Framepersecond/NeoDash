@@ -15,6 +15,7 @@ import java.util.logging.Logger;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 import dash.data.DatabaseManager;
+import dash.security.DiscordWebhookPolicy;
 
 public class DiscordWebhookManager {
 
@@ -22,9 +23,13 @@ public class DiscordWebhookManager {
     public static final String EVENT_CHAT = "chat";
     public static final String EVENT_SERVER_START_STOP = "server_start_stop";
     public static final String EVENT_CONSOLE_WARNINGS = "console_warnings";
+    public static final String EVENT_SMART_ALERTS = "smart_alerts";
+    public static final String EVENT_SECURITY = "security";
+    public static final String EVENT_FLEET_WARNING = "fleet_warning";
 
     public static final String[] ALL_EVENTS = {
-            EVENT_AUDIT, EVENT_CHAT, EVENT_SERVER_START_STOP, EVENT_CONSOLE_WARNINGS
+            EVENT_AUDIT, EVENT_CHAT, EVENT_SERVER_START_STOP, EVENT_CONSOLE_WARNINGS, EVENT_SMART_ALERTS, EVENT_SECURITY,
+            EVENT_FLEET_WARNING
     };
 
     private static final String DB_KEY = "discord_webhooks";
@@ -58,7 +63,8 @@ public class DiscordWebhookManager {
             List<WebhookEntry> loaded = GSON.fromJson(json,
                     new TypeToken<List<WebhookEntry>>() {}.getType());
             if (loaded != null) {
-                webhooks.addAll(loaded);
+                loaded.stream().filter(entry -> entry != null && DiscordWebhookPolicy.isAllowed(entry.url()))
+                        .forEach(webhooks::add);
             }
         } catch (Exception e) {
             logger.warning("[Webhook] Failed to load webhooks from DB: " + e.getMessage());
@@ -75,7 +81,8 @@ public class DiscordWebhookManager {
     public void saveWebhooks(List<WebhookEntry> entries) {
         webhooks.clear();
         if (entries != null) {
-            webhooks.addAll(entries);
+            entries.stream().filter(entry -> entry != null && DiscordWebhookPolicy.isAllowed(entry.url()))
+                    .forEach(webhooks::add);
         }
         if (databaseManager != null) {
             databaseManager.setGlobalSetting(DB_KEY, GSON.toJson(webhooks));
@@ -99,6 +106,16 @@ public class DiscordWebhookManager {
             }
         };
         runDispatch(task);
+    }
+
+    /** Sends a diagnostic message to every configured webhook, regardless of subscriptions. */
+    public int dispatchTest(String message) {
+        List<WebhookEntry> targets = List.copyOf(webhooks);
+        if (targets.isEmpty()) {
+            return 0;
+        }
+        runDispatch(() -> targets.forEach(entry -> sendPayload(entry.url(), message)));
+        return targets.size();
     }
 
     /**
@@ -142,7 +159,8 @@ public class DiscordWebhookManager {
 
     private void sendRawPayload(String webhookUrl, String jsonPayload) {
         try {
-            HttpURLConnection conn = (HttpURLConnection) URI.create(webhookUrl).toURL().openConnection();
+            HttpURLConnection conn = (HttpURLConnection) DiscordWebhookPolicy.requireAllowed(webhookUrl).toURL().openConnection();
+            conn.setInstanceFollowRedirects(false);
             conn.setRequestMethod("POST");
             conn.setRequestProperty("Content-Type", "application/json");
             conn.setDoOutput(true);
@@ -155,7 +173,7 @@ public class DiscordWebhookManager {
 
             int status = conn.getResponseCode();
             if (status < 200 || status >= 300) {
-                logger.warning("[Webhook] Non-2xx response (" + status + ") from: " + webhookUrl);
+                logger.warning("[Webhook] Discord returned HTTP " + status + ".");
             }
         } catch (Exception ex) {
             logger.warning("[Webhook] Failed to send: " + ex.getMessage());

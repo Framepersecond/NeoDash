@@ -17,7 +17,9 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -37,6 +39,7 @@ public final class NeoDash {
 
     private static volatile int webPort = Integer.getInteger("neodash.port", 8080);
     private static volatile Path serverRoot = resolveServerRoot();
+    private static volatile Path dataRoot = resolveDataRoot();
 
     /** Resolves the base server directory: NEODASH_SERVER_PATH env var > neodash.serverDir JVM property > CWD. */
     private static Path resolveServerRoot() {
@@ -45,6 +48,15 @@ public final class NeoDash {
             return Path.of(envPath).toAbsolutePath().normalize();
         }
         return Path.of(System.getProperty("neodash.serverDir", ".")).toAbsolutePath().normalize();
+    }
+
+    /** Resolves NeoDash state storage: NEODASH_DATA_PATH env var > neodash.dataDir JVM property > CWD. */
+    private static Path resolveDataRoot() {
+        String envPath = System.getenv("NEODASH_DATA_PATH");
+        if (envPath != null && !envPath.isBlank()) {
+            return Path.of(envPath).toAbsolutePath().normalize();
+        }
+        return Path.of(System.getProperty("neodash.dataDir", ".")).toAbsolutePath().normalize();
     }
 
     private static volatile StatsCollector statsCollector;
@@ -61,6 +73,8 @@ public final class NeoDash {
     private static volatile String dashGithubToken = "";
     private static volatile String fabricDashGithubRepo = "Framepersecond/FabricDash";
     private static volatile String fabricDashGithubToken = "";
+    private static volatile String forgeDashGithubRepo = "Framepersecond/ForgeDash";
+    private static volatile String forgeDashGithubToken = "";
 
     private final ExecutorService workerPool;
     private final ScheduledExecutorService scheduler;
@@ -72,9 +86,29 @@ public final class NeoDash {
     }
 
     public static void main(String[] args) {
+        if (args.length > 0 && (args[0].equalsIgnoreCase("allowlist") || args[0].equalsIgnoreCase("2fa")
+                || args[0].equalsIgnoreCase("help"))) {
+            System.exit(runCli(args));
+            return;
+        }
         NeoDash daemon = new NeoDash();
         daemon.start();
         Runtime.getRuntime().addShutdownHook(new Thread(daemon::stop, "neodash-shutdown"));
+    }
+
+    /** {@code java -jar NeoDash.jar allowlist off|status}, {@code 2fa ...}: recovery commands that work while NeoDash is stopped. */
+    private static int runCli(String[] args) {
+        try {
+            configureDataPaths();
+            DatabaseManager db = new DatabaseManager(resolveDatabasePath());
+            String result = NeoConsole.execute(String.join(" ", args), null, db,
+                    dash.mfa.TwoFactorService.forDir(dataRoot));
+            System.out.println(result == null ? "Unknown command. Try: help" : result);
+            return result != null && result.startsWith("Failed") ? 1 : 0;
+        } catch (RuntimeException ex) {
+            System.out.println("Failed: " + ex.getMessage());
+            return 1;
+        }
     }
 
     public void start() {
@@ -83,10 +117,14 @@ public final class NeoDash {
         }
 
         WebActionLogger.init(LOGGER);
+        configureDataPaths();
         registrationManager = new RegistrationManager();
         registrationApprovalManager = new RegistrationApprovalManager();
-        databaseManager = new DatabaseManager(Path.of(System.getProperty("neodash_v2.db", "neodash_v2.db")));
-        auditDataManager = new AuditDataManager(Path.of(System.getProperty("neodash.audit.db", "audit.db")), LOGGER);
+        Path databasePath = resolveDatabasePath();
+        migrateLegacyDatabaseIfNeeded(databasePath);
+        databaseManager = new DatabaseManager(databasePath);
+        FeatureFlags.migrateBeta();
+        auditDataManager = new AuditDataManager(resolveDataFile("neodash.audit.db", "audit.db"), LOGGER);
         WebActionLogger.setAuditManager(auditDataManager);
 
         String runnerType = System.getProperty("neodash.runner", "SCREEN").trim().toUpperCase();
@@ -95,7 +133,21 @@ public final class NeoDash {
 
         discordWebhookManager = new DiscordWebhookManager(LOGGER, databaseManager);
         scheduledTaskManager = new ScheduledTaskManager(
-                Path.of(System.getProperty("neodash.tasks.db", "scheduled_tasks.db")), LOGGER);
+                resolveDataFile("neodash.tasks.db", "scheduled_tasks.db"), LOGGER);
+
+        // Honor a user-saved port (Settings > Web Port) unless overridden via -Dneodash.port.
+        if (System.getProperty("neodash.port") == null) {
+            try {
+                String stored = databaseManager.getGlobalSetting("server_port", "");
+                if (stored != null && !stored.isBlank()) {
+                    int parsed = Integer.parseInt(stored.trim());
+                    if (parsed >= 1 && parsed <= 65535) {
+                        webPort = parsed;
+                    }
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
 
         webServer = new AdminWebServer(
                 LOGGER,
@@ -113,7 +165,11 @@ public final class NeoDash {
         FabricDashInstallerConfig fabricDashInstallerConfig = loadFabricDashInstallerConfigFromYaml();
         fabricDashGithubRepo = fabricDashInstallerConfig.githubRepo();
         fabricDashGithubToken = fabricDashInstallerConfig.githubToken();
+        ForgeDashInstallerConfig forgeDashInstallerConfig = loadForgeDashInstallerConfigFromYaml();
+        forgeDashGithubRepo = forgeDashInstallerConfig.githubRepo();
+        forgeDashGithubToken = forgeDashInstallerConfig.githubToken();
         webServer.start();
+        NeoConsole.startLive(webServer);
 
         UpdaterConfig updaterConfig = loadUpdaterConfigFromYaml();
         githubUpdater = new GithubUpdater(
@@ -142,6 +198,7 @@ public final class NeoDash {
                     updater.checkForUpdates(currentVersion);
                     updater.getLatestDashVersion();
                     updater.getLatestFabricDashVersion();
+                    updater.getLatestForgeDashVersion();
                 }
             } catch (Exception ex) {
                 LOGGER.fine("[Updater] Update scan failed: " + ex.getMessage());
@@ -151,6 +208,91 @@ public final class NeoDash {
                 + initialDelaySeconds + " seconds.");
 
         scheduler.schedule(() -> LOGGER.info("NeoDash daemon started (port=" + webPort + ")"), 0, TimeUnit.SECONDS);
+    }
+
+    private static void configureDataPaths() {
+        try {
+            Files.createDirectories(dataRoot);
+        } catch (IOException ex) {
+            throw new IllegalStateException("Failed to create NeoDash data directory: " + dataRoot, ex);
+        }
+        setDefaultProperty("neodash.setupFlag", dataRoot.resolve("setup.completed").toString());
+        setDefaultProperty("neodash.setupTokenFile", dataRoot.resolve("setup.token").toString());
+        setDefaultProperty("neodash.audit.db", dataRoot.resolve("audit.db").toString());
+        setDefaultProperty("neodash.tasks.db", dataRoot.resolve("scheduled_tasks.db").toString());
+    }
+
+    private static Path resolveDatabasePath() {
+        String explicit = firstConfiguredValue(
+                System.getProperty("neodash.db"),
+                System.getenv("NEODASH_DB_PATH"),
+                System.getProperty("neodash_v2.db"));
+        Path databasePath = explicit == null
+                ? dataRoot.resolve("neodash_v2.db")
+                : resolveMaybeRelativeToDataRoot(explicit);
+        databasePath = databasePath.toAbsolutePath().normalize();
+        System.setProperty("neodash.db", databasePath.toString());
+        System.setProperty("neodash_v2.db", databasePath.toString());
+        return databasePath;
+    }
+
+    private static Path resolveDataFile(String propertyName, String defaultFileName) {
+        String configured = System.getProperty(propertyName);
+        if (configured == null || configured.isBlank()) {
+            return dataRoot.resolve(defaultFileName).toAbsolutePath().normalize();
+        }
+        return resolveMaybeRelativeToDataRoot(configured).toAbsolutePath().normalize();
+    }
+
+    private static Path resolveMaybeRelativeToDataRoot(String value) {
+        Path path = Path.of(value);
+        return path.isAbsolute() ? path : dataRoot.resolve(path);
+    }
+
+    private static String firstConfiguredValue(String... values) {
+        if (values == null) {
+            return null;
+        }
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                return value.trim();
+            }
+        }
+        return null;
+    }
+
+    private static void setDefaultProperty(String key, String value) {
+        if (System.getProperty(key) == null || System.getProperty(key).isBlank()) {
+            System.setProperty(key, value);
+        }
+    }
+
+    private static void migrateLegacyDatabaseIfNeeded(Path databasePath) {
+        Path normalized = databasePath.toAbsolutePath().normalize();
+        if (Files.exists(normalized)) {
+            LOGGER.info("[Data] Using NeoDash database: " + normalized);
+            return;
+        }
+
+        Path legacy = normalized.getParent() == null
+                ? Path.of("neodash_backup.db").toAbsolutePath().normalize()
+                : normalized.getParent().resolve("neodash_backup.db").toAbsolutePath().normalize();
+        if (!Files.isRegularFile(legacy)) {
+            LOGGER.info("[Data] Using NeoDash database: " + normalized);
+            return;
+        }
+
+        try {
+            if (normalized.getParent() != null) {
+                Files.createDirectories(normalized.getParent());
+            }
+            Files.copy(legacy, normalized, StandardCopyOption.COPY_ATTRIBUTES);
+            LOGGER.warning("[Data] Migrated legacy database " + legacy + " to " + normalized
+                    + ". The old file was left untouched.");
+        } catch (IOException ex) {
+            throw new IllegalStateException("Failed to migrate legacy NeoDash database from " + legacy
+                    + " to " + normalized, ex);
+        }
     }
 
     private String resolveCurrentVersion() {
@@ -549,6 +691,113 @@ public final class NeoDash {
     private record FabricDashInstallerConfig(String githubRepo, String githubToken) {
     }
 
+    private ForgeDashInstallerConfig loadForgeDashInstallerConfigFromYaml() {
+        final String defaultRepo = "Framepersecond/ForgeDash";
+        final String defaultToken = "";
+
+        Path workingDirConfig = Path.of(System.getProperty("user.dir", "."), "config.yml").toAbsolutePath().normalize();
+        Path configuredPath = Path.of(System.getProperty("neodash.config", "config.yml")).toAbsolutePath().normalize();
+
+        Map<String, String> values = parseInstallerSection(workingDirConfig, "forgedash");
+        if (values.isEmpty() && !workingDirConfig.equals(configuredPath)) {
+            values = parseInstallerSection(configuredPath, "forgedash");
+        }
+        if (values.isEmpty()) {
+            LOGGER.info("[Installer] forgedash.* not found in runtime config files; using defaults or bundled resource.");
+        }
+
+        String githubRepo = nonBlankOrDefault(firstNonBlank(
+                values.get("github-repo"),
+                values.get("github_repo"),
+                values.get("repo")), defaultRepo);
+        String githubToken = nonBlankOrDefault(firstNonBlank(
+                values.get("github-token"),
+                values.get("github_token"),
+                values.get("github-pat"),
+                values.get("github_pat"),
+                values.get("pat")), defaultToken);
+        return new ForgeDashInstallerConfig(githubRepo, githubToken);
+    }
+
+    private Map<String, String> parseInstallerSection(Path configPath, String sectionName) {
+        try {
+            if (java.nio.file.Files.isRegularFile(configPath)) {
+                LOGGER.info("[Installer] Reading " + sectionName + " settings from " + configPath);
+                return parseInstallerSection(java.nio.file.Files.newInputStream(configPath), sectionName);
+            }
+        } catch (Exception ex) {
+            LOGGER.warning("[Installer] Failed reading config file " + configPath + ": " + ex.getMessage());
+        }
+
+        try (InputStream in = NeoDash.class.getClassLoader().getResourceAsStream("config.yml")) {
+            if (in != null) {
+                LOGGER.info("[Installer] Using bundled config.yml for " + sectionName + " settings.");
+                return parseInstallerSection(in, sectionName);
+            }
+        } catch (Exception ex) {
+            LOGGER.warning("[Installer] Failed reading bundled config.yml: " + ex.getMessage());
+        }
+
+        return Map.of();
+    }
+
+    private Map<String, String> parseInstallerSection(InputStream inputStream, String sectionName) throws IOException {
+        Map<String, String> values = new LinkedHashMap<>();
+        if (inputStream == null || sectionName == null || sectionName.isBlank()) {
+            return values;
+        }
+
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream, StandardCharsets.UTF_8))) {
+            boolean inSection = false;
+            int sectionIndent = -1;
+            String expectedHeader = sectionName.trim().toLowerCase() + ":";
+            String line;
+            while ((line = reader.readLine()) != null) {
+                String raw = line.replace("\t", "  ");
+                String trimmed = raw.trim();
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                    continue;
+                }
+
+                int indent = leadingSpaces(raw);
+                if (!inSection) {
+                    if (expectedHeader.equals(trimmed.toLowerCase())) {
+                        inSection = true;
+                        sectionIndent = indent;
+                    }
+                    continue;
+                }
+
+                if (indent <= sectionIndent) {
+                    break;
+                }
+
+                int colon = trimmed.indexOf(':');
+                if (colon <= 0) {
+                    continue;
+                }
+
+                String key = trimmed.substring(0, colon).trim();
+                if (!"github-repo".equals(key)
+                        && !"github_repo".equals(key)
+                        && !"repo".equals(key)
+                        && !"github-token".equals(key)
+                        && !"github_token".equals(key)
+                        && !"github-pat".equals(key)
+                        && !"github_pat".equals(key)
+                        && !"pat".equals(key)) {
+                    continue;
+                }
+                String value = stripYamlQuotes(trimmed.substring(colon + 1).trim());
+                values.put(key, value);
+            }
+        }
+        return values;
+    }
+
+    private record ForgeDashInstallerConfig(String githubRepo, String githubToken) {
+    }
+
     private ServerProcessRunner buildRunner(String runnerType) {
         try {
             if ("DOCKER".equals(runnerType)) {
@@ -647,6 +896,10 @@ public final class NeoDash {
         return webPort;
     }
 
+    public static Path getDataRoot() {
+        return resolveDataRoot();
+    }
+
     public static Path getServerRoot() {
         return serverRoot;
     }
@@ -665,5 +918,13 @@ public final class NeoDash {
 
     public static String getFabricDashGithubToken() {
         return fabricDashGithubToken;
+    }
+
+    public static String getForgeDashGithubRepo() {
+        return forgeDashGithubRepo;
+    }
+
+    public static String getForgeDashGithubToken() {
+        return forgeDashGithubToken;
     }
 }

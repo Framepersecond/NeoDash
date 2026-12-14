@@ -8,6 +8,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.logging.Logger;
 
 import dash.data.DatabaseManager;
+import dash.security.DiscordWebhookPolicy;
 
 public class SetupNotifier {
 
@@ -25,7 +26,7 @@ public class SetupNotifier {
         if (db == null) return;
 
         String webhookUrl = db.getGlobalSetting("setup_discord_webhook_url", "").trim();
-        if (webhookUrl.isEmpty()) return;
+        if (webhookUrl.isEmpty() || !DiscordWebhookPolicy.isAllowed(webhookUrl)) return;
 
         CompletableFuture.runAsync(() -> {
             try {
@@ -33,7 +34,8 @@ public class SetupNotifier {
                 String payload = "{\"content\":\"NeoDash setup required. Open: "
                         + escapeJson(setupUrl) + "\"}";
 
-                HttpURLConnection connection = (HttpURLConnection) URI.create(webhookUrl).toURL().openConnection();
+                HttpURLConnection connection = (HttpURLConnection) DiscordWebhookPolicy.requireAllowed(webhookUrl).toURL().openConnection();
+                connection.setInstanceFollowRedirects(false);
                 connection.setRequestMethod("POST");
                 connection.setRequestProperty("Content-Type", "application/json");
                 connection.setDoOutput(true);
@@ -54,12 +56,15 @@ public class SetupNotifier {
 
     public static String buildSetupUrl(String panelUrl, String code) {
         String base;
+        boolean sslEnabled = false;
         if (panelUrl == null || panelUrl.isBlank()) {
             DatabaseManager db = NeoDash.getDatabaseManager();
             String stored = db != null ? db.getGlobalSetting("panel_url", "").trim() : "";
-            base = stored.isEmpty() ? "http://localhost:" + NeoDash.getWebPort() : stored;
+            sslEnabled = db != null && Boolean.parseBoolean(db.getGlobalSetting("ssl_enabled", "false"));
+            base = stored.isEmpty() ? "http://localhost:" + NeoDash.getWebPort() : normalizePublicBaseUrl(stored, sslEnabled);
         } else {
-            base = panelUrl;
+            sslEnabled = panelUrl.trim().regionMatches(true, 0, "https://", 0, 8);
+            base = normalizePublicBaseUrl(panelUrl, sslEnabled);
         }
 
         String setupBase = base.endsWith("/") ? base + "setup" : base + "/setup";
@@ -68,6 +73,23 @@ public class SetupNotifier {
             return setupBase;
         }
         return setupBase + (setupBase.contains("?") ? "&" : "?") + "code=" + code;
+    }
+
+    private static String normalizePublicBaseUrl(String raw, boolean sslEnabled) {
+        String url = raw == null ? "" : raw.trim();
+        if (url.isBlank()) {
+            return "";
+        }
+        if (sslEnabled && url.regionMatches(true, 0, "http://", 0, 7)) {
+            url = "https://" + url.substring(7);
+        } else if (!url.regionMatches(true, 0, "http://", 0, 7)
+                && !url.regionMatches(true, 0, "https://", 0, 8)) {
+            url = (sslEnabled ? "https://" : "http://") + url;
+        }
+        while (url.endsWith("/") && url.length() > "https://".length()) {
+            url = url.substring(0, url.length() - 1);
+        }
+        return url;
     }
 
     private static String escapeJson(String value) {

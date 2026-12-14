@@ -54,6 +54,9 @@ public class BridgeApiClient {
         }
         return get(server, "stats", FAST_REQUEST_TIMEOUT)
                 .thenApply(response -> {
+                    if (response.statusCode() == 401 || response.statusCode() == 403) {
+                        return StatsSnapshot.UNAUTHORIZED;
+                    }
                     if (response.statusCode() < 200 || response.statusCode() >= 300) {
                         return StatsSnapshot.offline();
                     }
@@ -80,7 +83,7 @@ public class BridgeApiClient {
         if (server == null) {
             return CompletableFuture.completedFuture("[]");
         }
-        return get(server, "console")
+        return get(server, "bridge/console")
                 .thenApply(response -> {
                     if (response.statusCode() < 200 || response.statusCode() >= 300) {
                         return "[]";
@@ -96,7 +99,7 @@ public class BridgeApiClient {
             return CompletableFuture.completedFuture(false);
         }
         String payload = "{\"command\":\"" + escapeJson(command.trim()) + "\"}";
-        return postJson(server, "console", payload)
+        return postJson(server, "bridge/console", payload)
                 .thenApply(response -> response.statusCode() >= 200 && response.statusCode() < 300)
                 .exceptionally(ex -> false);
     }
@@ -125,36 +128,140 @@ public class BridgeApiClient {
             return CompletableFuture.failedFuture(new IllegalStateException("Bridge secret is not configured"));
         }
 
-        BridgeTarget target;
+        String normalizedEndpoint = normalizeEndpoint(endpoint);
+        BridgeUriTarget target;
         try {
-            target = resolveBridgeTarget(server);
+            target = resolveBridgeUris(server, normalizedEndpoint);
         } catch (IllegalArgumentException ex) {
             return CompletableFuture.failedFuture(ex);
         }
 
-        String normalizedEndpoint = normalizeEndpoint(endpoint);
-        URI uri = URI.create("http://" + target.host() + ":" + target.port() + "/api/" + normalizedEndpoint);
         Duration requestTimeout = timeout == null ? REQUEST_TIMEOUT : timeout;
+        String normalizedMethod = method == null ? "GET" : method.trim().toUpperCase(Locale.ROOT);
 
+        CompletableFuture<BridgeResponse> primary = sendBridgeRequest(
+                authenticatedRequest(target.primary(), secret, normalizedMethod, body, contentType, requestTimeout),
+                requestTimeout);
+        if (target.fallback() == null || target.fallback().equals(target.primary())) {
+            return primary;
+        }
+        return primary.handle((response, failure) -> {
+            if (failure == null && !shouldFallbackToIpBridge(response, normalizedMethod)) {
+                return CompletableFuture.completedFuture(response);
+            }
+            if (failure != null && !"GET".equals(normalizedMethod)) {
+                return CompletableFuture.<BridgeResponse>failedFuture(failure);
+            }
+            return sendBridgeRequest(
+                    authenticatedRequest(target.fallback(), secret, normalizedMethod, body, contentType, requestTimeout),
+                    requestTimeout);
+        }).thenCompose(future -> future);
+    }
+
+    private HttpRequest authenticatedRequest(
+            URI uri,
+            String secret,
+            String method,
+            String body,
+            String contentType,
+            Duration requestTimeout) {
         HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
                 .timeout(requestTimeout)
                 .header("Authorization", "Bearer " + secret)
                 .header("Accept", "application/json");
 
-        String normalizedMethod = method == null ? "GET" : method.trim().toUpperCase();
-        if ("POST".equals(normalizedMethod)) {
+        String safeMethod = method == null || method.isBlank() ? "GET" : method.trim().toUpperCase(Locale.ROOT);
+        if ("POST".equals(safeMethod)) {
             String payload = body == null ? "" : body;
             builder.header("Content-Type", contentType == null || contentType.isBlank()
                     ? "application/json"
                     : contentType);
             builder.POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8));
         } else {
-            builder.method(normalizedMethod, HttpRequest.BodyPublishers.noBody());
+            builder.method(safeMethod, HttpRequest.BodyPublishers.noBody());
         }
 
-        return httpClient.sendAsync(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+        return builder.build();
+    }
+
+    private CompletableFuture<BridgeResponse> sendBridgeRequest(HttpRequest request, Duration requestTimeout) {
+        return httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
                 .orTimeout(requestTimeout.toMillis(), TimeUnit.MILLISECONDS)
                 .thenApply(response -> new BridgeResponse(response.statusCode(), response.body()));
+    }
+
+    private boolean shouldFallbackToIpBridge(BridgeResponse response, String method) {
+        if (response == null) {
+            return true;
+        }
+        if (response.statusCode() == 404) {
+            return true;
+        }
+        return "GET".equals(method) && response.statusCode() >= 500;
+    }
+
+    private BridgeUriTarget resolveBridgeUris(DatabaseManager.ServerRecord server, String endpoint) {
+        String normalizedEndpoint = normalizeEndpoint(endpoint);
+        URI fallback = null;
+        IllegalArgumentException fallbackError = null;
+        try {
+            fallback = ipBridgeUri(server, normalizedEndpoint);
+        } catch (IllegalArgumentException ex) {
+            fallbackError = ex;
+        }
+        if (server.sslEnabled()) {
+            URI publicUri = publicBridgeUri(server.publicUrl(), normalizedEndpoint);
+            if (publicUri != null) {
+                return new BridgeUriTarget(publicUri, fallback);
+            }
+        }
+        if (fallback != null) {
+            return new BridgeUriTarget(fallback, null);
+        }
+        throw fallbackError == null
+                ? new IllegalArgumentException("Bridge API port is not configured")
+                : fallbackError;
+    }
+
+    private URI ipBridgeUri(DatabaseManager.ServerRecord server, String endpoint) {
+        BridgeTarget target = resolveBridgeTarget(server);
+        return URI.create("http://" + target.host() + ":" + target.port() + "/api/" + normalizeEndpoint(endpoint));
+    }
+
+    private URI publicBridgeUri(String publicUrl, String endpoint) {
+        if (publicUrl == null || publicUrl.isBlank()) {
+            return null;
+        }
+        String base = publicUrl.trim();
+        if (!base.regionMatches(true, 0, "http://", 0, 7)
+                && !base.regionMatches(true, 0, "https://", 0, 8)) {
+            base = "https://" + base;
+        }
+        if (base.regionMatches(true, 0, "http://", 0, 7)) {
+            base = "https://" + base.substring(7);
+        }
+        while (base.endsWith("/") && base.length() > "https://".length()) {
+            base = base.substring(0, base.length() - 1);
+        }
+        try {
+            URI uri = URI.create(base);
+            if (uri.getHost() == null || uri.getHost().isBlank()) {
+                return null;
+            }
+            String path = uri.getPath() == null || uri.getPath().isBlank() ? "" : uri.getPath();
+            while (path.endsWith("/")) {
+                path = path.substring(0, path.length() - 1);
+            }
+            String lowerPath = path.toLowerCase(Locale.ROOT);
+            if ("/api".equals(lowerPath)) {
+                path = "";
+            } else if (lowerPath.endsWith("/api")) {
+                path = path.substring(0, path.length() - 4);
+            }
+            return URI.create(uri.getScheme() + "://" + uri.getAuthority() + path + "/api/" + normalizeEndpoint(endpoint));
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
     }
 
     private BridgeTarget resolveBridgeTarget(DatabaseManager.ServerRecord server) {
@@ -229,6 +336,9 @@ public class BridgeApiClient {
     }
 
     private record BridgeTarget(String host, int port) {
+    }
+
+    private record BridgeUriTarget(URI primary, URI fallback) {
     }
 
     private String normalizeEndpoint(String endpoint) {
@@ -329,8 +439,20 @@ public class BridgeApiClient {
 
     public record StatsSnapshot(double tps, double mspt, double cpuUsage, int ramUsedMb, int ramMaxMb,
             String dashVersion) {
+        /** The bridge answered but rejected NeoDash's secret. */
+        public static final StatsSnapshot UNAUTHORIZED = new StatsSnapshot(0.0d, 0.0d, 0.0d, 0, 0, "");
+
         public static StatsSnapshot offline() {
             return new StatsSnapshot(0.0d, 0.0d, 0.0d, 0, 0, "");
+        }
+
+        public boolean hasServerData() {
+            return tps > 0.0d
+                    || mspt > 0.0d
+                    || cpuUsage > 0.0d
+                    || ramUsedMb > 0
+                    || ramMaxMb > 0
+                    || (dashVersion != null && !dashVersion.isBlank());
         }
     }
 
@@ -510,4 +632,3 @@ public class BridgeApiClient {
     public record BridgeResponse(int statusCode, String body) {
     }
 }
-

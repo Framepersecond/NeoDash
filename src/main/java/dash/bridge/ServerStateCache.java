@@ -20,6 +20,11 @@ public final class ServerStateCache {
     private ServerStateCache() {
     }
 
+    /** True once a real answer (or a definite failure) for this server is cached. */
+    public static boolean isWarm(long serverId) {
+        return CACHE.containsKey(serverId);
+    }
+
     public static ServerStateSnapshot getSnapshot(long serverId, DatabaseManager.ServerRecord server) {
         if (serverId <= 0 || server == null) {
             return ServerStateSnapshot.offline();
@@ -79,12 +84,19 @@ public final class ServerStateCache {
     private static ServerStateSnapshot mergeSnapshots(
             BridgeApiClient.HealthSnapshot health,
             BridgeApiClient.StatsSnapshot stats) {
-        boolean online = health != null && health.online();
+        boolean healthOnline = health != null && health.online();
+        boolean online = healthOnline || (stats != null && stats.hasServerData());
         String status = health == null || health.status() == null || health.status().isBlank()
-                ? "offline"
+                ? (online ? "online" : "offline")
                 : health.status();
+        if (online && "offline".equalsIgnoreCase(status)) {
+            status = "online";
+        }
+        if (stats == BridgeApiClient.StatsSnapshot.UNAUTHORIZED) {
+            status = "auth-failed";
+        }
         String uptime = online
-                ? (health.uptime() == null || health.uptime().isBlank() ? "--" : health.uptime())
+                ? (!healthOnline || health.uptime() == null || health.uptime().isBlank() ? "--" : health.uptime())
                 : "Offline";
 
         return new ServerStateSnapshot(
@@ -116,4 +128,3 @@ public final class ServerStateCache {
         }
     }
 }
-

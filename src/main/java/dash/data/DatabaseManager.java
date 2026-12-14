@@ -1,6 +1,9 @@
 package dash.data;
 
+import dash.security.FilePermissions;
+
 import java.nio.file.Path;
+import java.nio.file.Files;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -21,23 +24,33 @@ public class DatabaseManager implements AutoCloseable {
     private final Connection connection;
 
     public DatabaseManager() {
-        this(Path.of("neodash_backup.db"));
+        this(Path.of("neodash_v2.db"));
     }
 
     public DatabaseManager(Path databasePath) {
-        System.out.println("ACHTUNG! Die echte Datenbank liegt hier: " + databasePath.toAbsolutePath().normalize());
+        Path normalizedDatabasePath = databasePath.toAbsolutePath().normalize();
+        System.out.println("NeoDash database: " + normalizedDatabasePath);
+        if (normalizedDatabasePath.getParent() != null) {
+            try {
+                Files.createDirectories(normalizedDatabasePath.getParent());
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("Failed to create database directory: "
+                        + normalizedDatabasePath.getParent(), e);
+            }
+        }
         try {
             try {
                 Class.forName("org.sqlite.JDBC");
             } catch (ClassNotFoundException e) {
                 throw new IllegalStateException("SQLite Driver not found", e);
             }
-            this.connection = DriverManager.getConnection("jdbc:sqlite:" + databasePath.toAbsolutePath().normalize());
+            this.connection = DriverManager.getConnection("jdbc:sqlite:" + normalizedDatabasePath);
             this.connection.setAutoCommit(true);
             try (Statement pragma = connection.createStatement()) {
                 pragma.execute("PRAGMA foreign_keys = ON");
             }
             initSchema();
+            FilePermissions.ownerReadWrite(normalizedDatabasePath);
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to initialize database: " + e.getMessage(), e);
         }
@@ -61,6 +74,7 @@ public class DatabaseManager implements AutoCloseable {
             ensureUserColumnExists(statement, "approval_token", "TEXT");
             ensureUserColumnExists(statement, "bridge_created_at", "INTEGER");
             ensureUserColumnExists(statement, "bridge_approved_at", "INTEGER");
+            ensureUserColumnExists(statement, "ui_language", "TEXT NOT NULL DEFAULT 'auto'");
             statement.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_single_main_admin ON users(is_main_admin) WHERE is_main_admin = 1");
 
             statement.execute("""
@@ -85,6 +99,15 @@ public class DatabaseManager implements AutoCloseable {
             statement.execute("INSERT OR IGNORE INTO role_permissions(role_name, permission) VALUES('ADMIN', '*')");
             statement.execute("INSERT OR IGNORE INTO role_permissions(role_name, permission) VALUES('MODERATOR', 'dash.web.stats.read')");
             statement.execute("INSERT OR IGNORE INTO role_permissions(role_name, permission) VALUES('MODERATOR', 'dash.web.audit.read')");
+            statement.execute("INSERT OR IGNORE INTO role_permissions(role_name, permission) VALUES('MODERATOR', 'dash.web.updates.read')");
+            statement.execute("INSERT OR IGNORE INTO role_permissions(role_name, permission) VALUES('MODERATOR', 'dash.web.staff.read')");
+            statement.execute("INSERT OR IGNORE INTO role_permissions(role_name, permission) VALUES('MODERATOR', 'dash.web.staff.write')");
+            statement.execute("INSERT OR IGNORE INTO role_permissions(role_name, permission) VALUES('MODERATOR', 'dash.web.guardian.read')");
+            statement.execute("INSERT OR IGNORE INTO role_permissions(role_name, permission) VALUES('MODERATOR', 'dash.web.guardian.inspect')");
+            statement.execute("INSERT OR IGNORE INTO role_permissions(role_name, permission) VALUES('MODERATOR', 'dash.web.guardian.preview')");
+            statement.execute("INSERT OR IGNORE INTO role_permissions(role_name, permission) VALUES('MODERATOR', 'dash.web.guardian.cases')");
+            statement.execute("INSERT OR IGNORE INTO role_permissions(role_name, permission) VALUES('MODERATOR', 'dash.web.guardian.notes')");
+            statement.execute("INSERT OR IGNORE INTO role_permissions(role_name, permission) VALUES('MODERATOR', 'dash.web.guardian.filters')");
             statement.execute("INSERT OR IGNORE INTO role_permissions(role_name, permission) VALUES('USER', 'dash.web.stats.read')");
 
             statement.execute("""
@@ -97,6 +120,8 @@ public class DatabaseManager implements AutoCloseable {
                         start_command TEXT NOT NULL,
                         port INTEGER NOT NULL,
                         dash_port INTEGER DEFAULT 8080,
+                        ssl_enabled BOOLEAN NOT NULL DEFAULT 0,
+                        public_url TEXT,
                         bridge_api_port INTEGER,
                         bridge_secret TEXT,
                         use_plugin_interface BOOLEAN
@@ -104,6 +129,8 @@ public class DatabaseManager implements AutoCloseable {
                     """);
 
             ensureServerColumnExists(statement, "dash_port", "INTEGER DEFAULT 8080");
+            ensureServerColumnExists(statement, "ssl_enabled", "BOOLEAN NOT NULL DEFAULT 0");
+            ensureServerColumnExists(statement, "public_url", "TEXT");
             ensureServerColumnExists(statement, "bridge_api_port", "INTEGER");
             ensureServerColumnExists(statement, "bridge_secret", "TEXT");
             ensureServerColumnExists(statement, "use_plugin_interface", "BOOLEAN");
@@ -120,13 +147,44 @@ public class DatabaseManager implements AutoCloseable {
                         WHEN LOWER(COALESCE(start_command, '')) LIKE '%purpur%' THEN 1
                         WHEN LOWER(COALESCE(start_command, '')) LIKE '%spigot%' THEN 1
                         WHEN LOWER(COALESCE(start_command, '')) LIKE '%bukkit%' THEN 1
+                        WHEN LOWER(COALESCE(start_command, '')) LIKE '%fabric%' THEN 1
+                        WHEN LOWER(COALESCE(start_command, '')) LIKE '%quilt%' THEN 1
+                        WHEN LOWER(COALESCE(start_command, '')) LIKE '%forge%' THEN 1
+                        WHEN LOWER(COALESCE(start_command, '')) LIKE '%neoforge%' THEN 1
+                        WHEN LOWER(COALESCE(start_command, '')) LIKE '%mohist%' THEN 1
                         WHEN LOWER(COALESCE(name, '')) LIKE '%paper%' THEN 1
                         WHEN LOWER(COALESCE(name, '')) LIKE '%purpur%' THEN 1
                         WHEN LOWER(COALESCE(name, '')) LIKE '%spigot%' THEN 1
                         WHEN LOWER(COALESCE(name, '')) LIKE '%bukkit%' THEN 1
+                        WHEN LOWER(COALESCE(name, '')) LIKE '%fabric%' THEN 1
+                        WHEN LOWER(COALESCE(name, '')) LIKE '%quilt%' THEN 1
+                        WHEN LOWER(COALESCE(name, '')) LIKE '%forge%' THEN 1
+                        WHEN LOWER(COALESCE(name, '')) LIKE '%neoforge%' THEN 1
+                        WHEN LOWER(COALESCE(name, '')) LIKE '%mohist%' THEN 1
                         ELSE 0
                     END
                     WHERE use_plugin_interface IS NULL
+                    """);
+
+            statement.executeUpdate("""
+                    UPDATE servers
+                    SET use_plugin_interface = 1
+                    WHERE COALESCE(use_plugin_interface, 0) = 0
+                      AND (bridge_api_port IS NOT NULL OR TRIM(COALESCE(bridge_secret, '')) <> '')
+                      AND (
+                        LOWER(COALESCE(start_command, '')) LIKE '%fabric%'
+                        OR LOWER(COALESCE(start_command, '')) LIKE '%quilt%'
+                        OR LOWER(COALESCE(start_command, '')) LIKE '%forge%'
+                        OR LOWER(COALESCE(start_command, '')) LIKE '%neoforge%'
+                        OR LOWER(COALESCE(path_to_dir, '')) LIKE '%fabric%'
+                        OR LOWER(COALESCE(path_to_dir, '')) LIKE '%quilt%'
+                        OR LOWER(COALESCE(path_to_dir, '')) LIKE '%forge%'
+                        OR LOWER(COALESCE(path_to_dir, '')) LIKE '%neoforge%'
+                        OR LOWER(COALESCE(name, '')) LIKE '%fabric%'
+                        OR LOWER(COALESCE(name, '')) LIKE '%quilt%'
+                        OR LOWER(COALESCE(name, '')) LIKE '%forge%'
+                        OR LOWER(COALESCE(name, '')) LIKE '%neoforge%'
+                      )
                     """);
 
             statement.execute("""
@@ -204,6 +262,40 @@ public class DatabaseManager implements AutoCloseable {
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to save setting '" + key + "': " + e.getMessage(), e);
+        }
+    }
+
+    /** Returns the UI language code stored on a user, or "auto" if none / on error. */
+    public synchronized String getUserLanguage(long userId) {
+        if (userId <= 0) return "auto";
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT ui_language FROM users WHERE id = ?")) {
+            ps.setLong(1, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    String code = rs.getString("ui_language");
+                    if (code == null || code.isBlank()) return "auto";
+                    return code.trim().toLowerCase(Locale.ROOT);
+                }
+            }
+        } catch (SQLException e) {
+            // fall through
+        }
+        return "auto";
+    }
+
+    /** Stores the UI language code on a user. Returns true on success. */
+    public synchronized boolean setUserLanguage(long userId, String languageCode) {
+        if (userId <= 0) return false;
+        String code = languageCode == null ? "en" : languageCode.trim().toLowerCase(Locale.ROOT);
+        if (code.isEmpty()) code = "en";
+        try (PreparedStatement ps = connection.prepareStatement(
+                "UPDATE users SET ui_language = ? WHERE id = ?")) {
+            ps.setString(1, code);
+            ps.setLong(2, userId);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            return false;
         }
     }
 
@@ -312,6 +404,20 @@ public class DatabaseManager implements AutoCloseable {
             return -1L;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to create user: " + e.getMessage(), e);
+        }
+    }
+
+    public synchronized void updateUserPasswordHash(long userId, String passwordHash) {
+        if (userId <= 0 || passwordHash == null || passwordHash.isBlank()) {
+            throw new IllegalArgumentException("userId and passwordHash are required");
+        }
+        String sql = "UPDATE users SET password_hash = ? WHERE id = ?";
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, passwordHash);
+            ps.setLong(2, userId);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to update user password hash: " + e.getMessage(), e);
         }
     }
 
@@ -511,6 +617,24 @@ public class DatabaseManager implements AutoCloseable {
         }
     }
 
+    /** Server id -> bridge_secret for every server with a secret (SSO verification binds a login to its server). */
+    public synchronized Map<String, String> getBridgeSecretsByServer() {
+        String sql = "SELECT id, bridge_secret FROM servers WHERE bridge_secret IS NOT NULL AND bridge_secret != ''";
+        try (PreparedStatement ps = connection.prepareStatement(sql);
+                ResultSet rs = ps.executeQuery()) {
+            Map<String, String> secrets = new java.util.LinkedHashMap<>();
+            while (rs.next()) {
+                String secret = rs.getString("bridge_secret");
+                if (secret != null && !secret.isBlank()) {
+                    secrets.put(String.valueOf(rs.getLong("id")), secret.trim());
+                }
+            }
+            return secrets;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to list bridge secrets: " + e.getMessage(), e);
+        }
+    }
+
     public synchronized List<RoleRecord> listRoles() {
         String sql = "SELECT name, role_value FROM roles ORDER BY role_value DESC, name ASC";
         try (PreparedStatement ps = connection.prepareStatement(sql);
@@ -686,7 +810,14 @@ public class DatabaseManager implements AutoCloseable {
     public synchronized long createServer(String name, String pathToDir, String runnerType, String startCommand,
             int port, Integer bridgeApiPort, String bridgeSecret, String ipAddress, Integer dashPort,
             String serverType, Boolean usePluginInterface) {
-        String sql = "INSERT INTO servers(name, ip_address, path_to_dir, runner_type, start_command, port, dash_port, bridge_api_port, bridge_secret, use_plugin_interface) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        return createServer(name, pathToDir, runnerType, startCommand, port, bridgeApiPort, bridgeSecret, ipAddress,
+                dashPort, serverType, usePluginInterface, false, "");
+    }
+
+    public synchronized long createServer(String name, String pathToDir, String runnerType, String startCommand,
+            int port, Integer bridgeApiPort, String bridgeSecret, String ipAddress, Integer dashPort,
+            String serverType, Boolean usePluginInterface, boolean sslEnabled, String publicUrl) {
+        String sql = "INSERT INTO servers(name, ip_address, path_to_dir, runner_type, start_command, port, dash_port, ssl_enabled, public_url, bridge_api_port, bridge_secret, use_plugin_interface) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (PreparedStatement ps = connection.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
             ps.setString(1, name);
             ps.setString(2, normalizeIpAddress(ipAddress));
@@ -699,17 +830,23 @@ public class DatabaseManager implements AutoCloseable {
             } else {
                 ps.setInt(7, dashPort);
             }
-            if (bridgeApiPort == null || bridgeApiPort <= 0) {
-                ps.setNull(8, java.sql.Types.INTEGER);
-            } else {
-                ps.setInt(8, bridgeApiPort);
-            }
-            if (bridgeSecret == null || bridgeSecret.isBlank()) {
+            ps.setBoolean(8, sslEnabled);
+            if (publicUrl == null || publicUrl.isBlank()) {
                 ps.setNull(9, java.sql.Types.VARCHAR);
             } else {
-                ps.setString(9, bridgeSecret);
+                ps.setString(9, publicUrl.trim());
             }
-            ps.setBoolean(10, resolveUsePluginInterfaceDefault(usePluginInterface, serverType, name, pathToDir, startCommand));
+            if (bridgeApiPort == null || bridgeApiPort <= 0) {
+                ps.setNull(10, java.sql.Types.INTEGER);
+            } else {
+                ps.setInt(10, bridgeApiPort);
+            }
+            if (bridgeSecret == null || bridgeSecret.isBlank()) {
+                ps.setNull(11, java.sql.Types.VARCHAR);
+            } else {
+                ps.setString(11, bridgeSecret);
+            }
+            ps.setBoolean(12, resolveUsePluginInterfaceDefault(usePluginInterface, serverType, name, pathToDir, startCommand));
             ps.executeUpdate();
             try (ResultSet keys = ps.getGeneratedKeys()) {
                 if (keys.next()) {
@@ -723,7 +860,7 @@ public class DatabaseManager implements AutoCloseable {
     }
 
     public synchronized Optional<ServerRecord> getServerById(long serverId) {
-        String sql = "SELECT id, name, ip_address, path_to_dir, runner_type, start_command, port, dash_port, bridge_api_port, bridge_secret, use_plugin_interface FROM servers WHERE id = ?";
+        String sql = "SELECT id, name, ip_address, path_to_dir, runner_type, start_command, port, dash_port, ssl_enabled, public_url, bridge_api_port, bridge_secret, use_plugin_interface FROM servers WHERE id = ?";
         try (PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setLong(1, serverId);
             try (ResultSet rs = ps.executeQuery()) {
@@ -739,6 +876,8 @@ public class DatabaseManager implements AutoCloseable {
                         rs.getString("start_command"),
                         rs.getInt("port"),
                         getNullableInt(rs, "dash_port"),
+                        rs.getBoolean("ssl_enabled"),
+                        rs.getString("public_url"),
                         getNullableInt(rs, "bridge_api_port"),
                         rs.getString("bridge_secret"),
                         rs.getBoolean("use_plugin_interface")));
@@ -767,6 +906,16 @@ public class DatabaseManager implements AutoCloseable {
     public synchronized void updateServer(long serverId, String name, String pathToDir, String runnerType,
             String startCommand, int port, Integer dashPort, int bridgeApiPort, String bridgeSecret, String ipAddress,
             boolean usePluginInterface) {
+        Optional<ServerRecord> existing = getServerById(serverId);
+        updateServer(serverId, name, pathToDir, runnerType, startCommand, port, dashPort, bridgeApiPort,
+                bridgeSecret, ipAddress, usePluginInterface,
+                existing.map(ServerRecord::sslEnabled).orElse(false),
+                existing.map(ServerRecord::publicUrl).orElse(""));
+    }
+
+    public synchronized void updateServer(long serverId, String name, String pathToDir, String runnerType,
+            String startCommand, int port, Integer dashPort, int bridgeApiPort, String bridgeSecret, String ipAddress,
+            boolean usePluginInterface, boolean sslEnabled, String publicUrl) {
         String sql = """
                 UPDATE servers
                 SET name = ?,
@@ -776,6 +925,8 @@ public class DatabaseManager implements AutoCloseable {
                     start_command = ?,
                     port = ?,
                     dash_port = ?,
+                    ssl_enabled = ?,
+                    public_url = ?,
                     bridge_api_port = ?,
                     bridge_secret = ?,
                     use_plugin_interface = ?
@@ -793,26 +944,46 @@ public class DatabaseManager implements AutoCloseable {
             } else {
                 ps.setInt(7, dashPort);
             }
-            if (bridgeApiPort <= 0) {
-                ps.setNull(8, java.sql.Types.INTEGER);
-            } else {
-                ps.setInt(8, bridgeApiPort);
-            }
-            if (bridgeSecret == null || bridgeSecret.isBlank()) {
+            ps.setBoolean(8, sslEnabled);
+            if (publicUrl == null || publicUrl.isBlank()) {
                 ps.setNull(9, java.sql.Types.VARCHAR);
             } else {
-                ps.setString(9, bridgeSecret);
+                ps.setString(9, publicUrl.trim());
             }
-            ps.setBoolean(10, usePluginInterface);
-            ps.setLong(11, serverId);
+            if (bridgeApiPort <= 0) {
+                ps.setNull(10, java.sql.Types.INTEGER);
+            } else {
+                ps.setInt(10, bridgeApiPort);
+            }
+            if (bridgeSecret == null || bridgeSecret.isBlank()) {
+                ps.setNull(11, java.sql.Types.VARCHAR);
+            } else {
+                ps.setString(11, bridgeSecret);
+            }
+            ps.setBoolean(12, usePluginInterface);
+            ps.setLong(13, serverId);
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to update server: " + e.getMessage(), e);
         }
     }
 
+    public synchronized boolean updateServerBridgeSecret(long serverId, String bridgeSecret) {
+        if (serverId <= 0 || bridgeSecret == null || bridgeSecret.isBlank()) {
+            return false;
+        }
+        try (PreparedStatement ps = connection.prepareStatement(
+                "UPDATE servers SET bridge_secret = ? WHERE id = ?")) {
+            ps.setString(1, bridgeSecret.trim());
+            ps.setLong(2, serverId);
+            return ps.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to update server bridge secret: " + e.getMessage(), e);
+        }
+    }
+
     public synchronized List<ServerRecord> listServers() {
-        String sql = "SELECT id, name, ip_address, path_to_dir, runner_type, start_command, port, dash_port, bridge_api_port, bridge_secret, use_plugin_interface FROM servers ORDER BY id ASC";
+        String sql = "SELECT id, name, ip_address, path_to_dir, runner_type, start_command, port, dash_port, ssl_enabled, public_url, bridge_api_port, bridge_secret, use_plugin_interface FROM servers ORDER BY id ASC";
         try (PreparedStatement ps = connection.prepareStatement(sql);
                 ResultSet rs = ps.executeQuery()) {
             List<ServerRecord> results = new ArrayList<>();
@@ -826,6 +997,8 @@ public class DatabaseManager implements AutoCloseable {
                         rs.getString("start_command"),
                         rs.getInt("port"),
                         getNullableInt(rs, "dash_port"),
+                        rs.getBoolean("ssl_enabled"),
+                        rs.getString("public_url"),
                         getNullableInt(rs, "bridge_api_port"),
                         rs.getString("bridge_secret"),
                         rs.getBoolean("use_plugin_interface")));
@@ -853,12 +1026,10 @@ public class DatabaseManager implements AutoCloseable {
         }
 
         String sql = """
-                SELECT s.id, s.name, s.ip_address, s.path_to_dir, s.runner_type, s.start_command, s.port, s.dash_port, s.bridge_api_port, s.bridge_secret, s.use_plugin_interface
+                SELECT s.id, s.name, s.ip_address, s.path_to_dir, s.runner_type, s.start_command, s.port, s.dash_port, s.ssl_enabled, s.public_url, s.bridge_api_port, s.bridge_secret, s.use_plugin_interface
                 FROM servers s
                 INNER JOIN server_permissions sp ON sp.server_id = s.id
                 WHERE sp.user_id = ?
-                  AND (sp.can_start_stop = 1 OR sp.can_use_console = 1 OR sp.can_manage_files = 1
-                       OR sp.can_start = 1 OR sp.can_files = 1 OR sp.can_properties = 1)
                 ORDER BY s.id ASC
                 """;
         try (PreparedStatement ps = connection.prepareStatement(sql)) {
@@ -875,6 +1046,8 @@ public class DatabaseManager implements AutoCloseable {
                             rs.getString("start_command"),
                             rs.getInt("port"),
                             getNullableInt(rs, "dash_port"),
+                            rs.getBoolean("ssl_enabled"),
+                            rs.getString("public_url"),
                             getNullableInt(rs, "bridge_api_port"),
                             rs.getString("bridge_secret"),
                             rs.getBoolean("use_plugin_interface")));
@@ -1015,11 +1188,10 @@ public class DatabaseManager implements AutoCloseable {
     }
 
     public synchronized boolean hasPermissionForServer(long userId, long serverId) {
-        return hasPermissionForServer(userId, serverId, false, false, false)
-                || hasPermissionForServer(userId, serverId, true, false, false)
-                || hasPermissionForServer(userId, serverId, false, true, false)
-                || hasPermissionForServer(userId, serverId, false, false, true)
-                || getUserById(userId).map(u -> "ADMIN".equalsIgnoreCase(u.globalRole())).orElse(false);
+        if (getUserById(userId).map(u -> "ADMIN".equalsIgnoreCase(u.globalRole())).orElse(false)) {
+            return true;
+        }
+        return getServerPermission(userId, serverId).isPresent();
     }
 
     public synchronized Optional<ServerPermissionRecord> getServerPermission(long userId, long serverId) {
@@ -1273,6 +1445,12 @@ public class DatabaseManager implements AutoCloseable {
         if (lower.contains("quilt")) {
             return "QUILT";
         }
+        if (lower.contains("neoforge")) {
+            return "NEOFORGE";
+        }
+        if (lower.contains("forge")) {
+            return "FORGE";
+        }
         if (lower.contains("vanilla")) {
             return "VANILLA";
         }
@@ -1326,8 +1504,7 @@ public class DatabaseManager implements AutoCloseable {
     }
 
     public record ServerRecord(long id, String name, String ipAddress, String pathToDir, String runnerType,
-            String startCommand, int port, Integer dashPort, Integer bridgeApiPort, String bridgeSecret,
-            boolean usePluginInterface) {
+            String startCommand, int port, Integer dashPort, boolean sslEnabled, String publicUrl,
+            Integer bridgeApiPort, String bridgeSecret, boolean usePluginInterface) {
     }
 }
-

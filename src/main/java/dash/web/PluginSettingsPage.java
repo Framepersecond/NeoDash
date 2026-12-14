@@ -15,7 +15,16 @@ public class PluginSettingsPage {
         boolean canWrite = HtmlTemplate.can("dash.web.pluginsettings.write");
 
         int currentPort = NeoDash.getWebPort();
-        String panelUrl = System.getProperty("neodash.panel-url", System.getProperty("panel-url", ""));
+        dash.data.DatabaseManager db = NeoDash.getDatabaseManager();
+        String panelUrl = db != null
+                ? db.getGlobalSetting("panel_url", System.getProperty("neodash.panel-url", System.getProperty("panel-url", "")))
+                : System.getProperty("neodash.panel-url", System.getProperty("panel-url", ""));
+        boolean sslEnabled = Boolean.parseBoolean(db != null
+                ? db.getGlobalSetting("ssl_enabled", System.getProperty("neodash.ssl-enabled", System.getProperty("ssl-enabled", "false")))
+                : System.getProperty("neodash.ssl-enabled", System.getProperty("ssl-enabled", "false")));
+        String basePath = db != null
+                ? db.getGlobalSetting("base_path", System.getProperty("neodash.base-path", System.getProperty("base-path", "")))
+                : System.getProperty("neodash.base-path", System.getProperty("base-path", ""));
         int maxBackups = readIntProperty("neodash.backups.max-backups", 10);
 
         // -- Webhook section --
@@ -24,171 +33,68 @@ public class PluginSettingsPage {
 
         StringBuilder webhookRows = new StringBuilder();
         for (int i = 0; i < webhooks.size(); i++) {
-            WebhookEntry wh = webhooks.get(i);
-            webhookRows.append("<div class=\"p-4 rounded-xl bg-white/5 border border-white/5 space-y-3\" data-wh-row>\n");
-            webhookRows.append("<div class=\"flex items-center gap-2\">\n");
-            webhookRows.append("<input type=\"text\" name=\"wh_url_").append(i).append("\" value=\"").append(escapeHtml(wh.url()))
-                    .append("\" placeholder=\"https://discord.com/api/webhooks/...\" ")
-                    .append(canWrite ? "" : "readonly ")
-                    .append("class=\"flex-1 bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white font-mono placeholder-slate-500 focus:border-primary outline-none")
-                    .append(canWrite ? "" : " opacity-50 cursor-not-allowed")
-                    .append("\">\n");
-            if (canWrite) {
-                webhookRows.append("<button type=\"button\" onclick=\"this.closest('[data-wh-row]').remove()\" class=\"h-8 w-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors\">\n")
-                        .append("<span class=\"material-symbols-outlined text-[18px]\">delete</span>\n")
-                        .append("</button>\n");
-            }
-            webhookRows.append("</div>\n");
-
-            // Event checkboxes
-            webhookRows.append("<div class=\"flex flex-wrap gap-3 pl-1\">\n");
-            for (String evt : DiscordWebhookManager.ALL_EVENTS) {
-                boolean checked = wh.events().contains(evt);
-                webhookRows.append("<label class=\"flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none\">\n")
-                        .append("<input type=\"checkbox\" name=\"wh_evt_").append(i).append("_").append(evt).append("\"")
-                        .append(checked ? " checked" : "")
-                        .append(canWrite ? "" : " disabled")
-                        .append(" class=\"rounded border-slate-600 bg-slate-800 text-primary focus:ring-primary/50\">\n")
-                        .append("<span>").append(eventLabel(evt)).append("</span>\n")
-                        .append("</label>\n");
-            }
-            webhookRows.append("</div>\n");
-            webhookRows.append("</div>\n");
+            webhookRows.append(webhookRow(String.valueOf(i), webhooks.get(i).url(), webhooks.get(i).events(), canWrite));
         }
-
-        String messageHtml = "";
-        if (message != null && !message.isEmpty()) {
-            boolean isError = message.toLowerCase().contains("error") || message.toLowerCase().contains("fail");
-            messageHtml = "<div class=\"mb-4 px-4 py-3 rounded-xl text-sm font-medium "
-                    + (isError ? "bg-rose-500/20 text-rose-400 border border-rose-500/20" : "bg-emerald-500/20 text-emerald-400 border border-emerald-500/20")
-                    + "\">" + escapeHtml(message) + "</div>\n";
-        }
-
-        String content = HtmlTemplate.statsHeader(-1L)
-                + "<main class=\"flex-1 p-6 overflow-auto\">\n"
-                + messageHtml
-                + "<form method=\"post\" action=\"/action\" id=\"plugin-settings-form\">\n"
-                + "<input type=\"hidden\" name=\"action\" value=\"save_plugin_settings\">\n"
-
-                // -- General Settings Card --
-                + "<div class=\"rounded-3xl bg-glass-surface backdrop-blur-xl border border-glass-border overflow-hidden mb-6\">\n"
-                + "<div class=\"flex items-center gap-3 px-6 py-4 border-b border-white/5\">\n"
-                + "<span class=\"material-symbols-outlined text-primary\">tune</span>\n"
-                + "<h2 class=\"text-lg font-bold text-white\">General Settings</h2>\n"
-                + "</div>\n"
-                + "<div class=\"p-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6\">\n"
-
-                // Web Port
-                + "<div>\n"
-                + "<label class=\"block text-xs font-medium text-slate-400 uppercase tracking-wider mb-2\">Web Port</label>\n"
-                + "<input type=\"number\" name=\"web_port\" value=\"" + currentPort + "\" min=\"1\" max=\"65535\" "
-                + (canWrite ? "" : "readonly ")
-                + "class=\"w-full bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white font-mono focus:border-primary outline-none"
-                + (canWrite ? "" : " opacity-50 cursor-not-allowed") + "\">\n"
-                + "<p class=\"mt-1 text-xs text-amber-400/80\">⚠ Changing port requires a server restart</p>\n"
-                + "</div>\n"
-
-                // Panel URL
-                + "<div>\n"
-                + "<label class=\"block text-xs font-medium text-slate-400 uppercase tracking-wider mb-2\">Panel URL</label>\n"
-                + "<input type=\"text\" name=\"panel_url\" value=\"" + escapeHtml(panelUrl) + "\" placeholder=\"https://panel.example.com\" "
-                + (canWrite ? "" : "readonly ")
-                + "class=\"w-full bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white font-mono placeholder-slate-500 focus:border-primary outline-none"
-                + (canWrite ? "" : " opacity-50 cursor-not-allowed") + "\">\n"
-                + "<p class=\"mt-1 text-xs text-slate-500\">Public base URL for clickable setup links</p>\n"
-                + "</div>\n"
-
-                // Max Backups
-                + "<div>\n"
-                + "<label class=\"block text-xs font-medium text-slate-400 uppercase tracking-wider mb-2\">Max Backups</label>\n"
-                + "<input type=\"number\" name=\"max_backups\" value=\"" + maxBackups + "\" min=\"1\" max=\"100\" "
-                + (canWrite ? "" : "readonly ")
-                + "class=\"w-full bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white font-mono focus:border-primary outline-none"
-                + (canWrite ? "" : " opacity-50 cursor-not-allowed") + "\">\n"
-                + "</div>\n"
-
-                + "</div>\n"
-                + "</div>\n"
-
-                // -- Discord Webhooks Card --
-                + "<div class=\"rounded-3xl bg-glass-surface backdrop-blur-xl border border-glass-border overflow-hidden mb-6\">\n"
-                + "<div class=\"flex items-center justify-between px-6 py-4 border-b border-white/5\">\n"
-                + "<div class=\"flex items-center gap-3\">\n"
-                + "<span class=\"material-symbols-outlined text-primary\">webhook</span>\n"
-                + "<h2 class=\"text-lg font-bold text-white\">Discord Webhooks</h2>\n"
-                + "<span class=\"px-2 py-0.5 rounded-full bg-primary/20 text-primary text-xs font-mono\">" + webhooks.size() + " configured</span>\n"
-                + "</div>\n"
-                + (canWrite
-                    ? "<button type=\"button\" id=\"add-webhook-btn\" class=\"flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary/20 text-primary hover:bg-primary hover:text-black transition-colors text-sm font-medium\">\n"
-                      + "<span class=\"material-symbols-outlined text-[18px]\">add</span>\n"
-                      + "<span>Add Webhook</span>\n"
-                      + "</button>\n"
-                    : "")
-                + "</div>\n"
-                + "<div id=\"webhook-list\" class=\"p-6 space-y-4\">\n"
-                + webhookRows.toString()
-                + "</div>\n"
-                + "</div>\n"
-
-                // -- Save Button --
-                + (canWrite
-                    ? "<div class=\"flex justify-end\">\n"
-                      + "<button type=\"submit\" class=\"flex items-center gap-2 px-8 py-3 rounded-full bg-primary/10 border border-primary/20 text-primary hover:bg-primary hover:text-black hover:shadow-glow-primary transition-all duration-300 font-semibold\">\n"
-                      + "<span class=\"material-symbols-outlined text-[20px]\">save</span>\n"
-                      + "<span>Save Settings</span>\n"
-                      + "</button>\n"
-                      + "</div>\n"
-                    : "")
-
-                + "</form>\n"
-                + "</main>\n"
-                + HtmlTemplate.statsScript()
+        String ro = canWrite ? "" : " readonly";
+        String general = M3.section("tune", "Panel", null, Nd.grid(
+                Nd.field("Web port", "<input type='number' name='web_port' value='" + currentPort + "' min='1' max='65535'" + ro + ">", "Changing the port needs a restart.")
+                        + Nd.field("Max backups", "<input type='number' name='max_backups' value='" + maxBackups + "' min='1' max='100'" + ro + ">", "Older backups are pruned.")
+                        + Nd.wide(Nd.field("Panel URL", "<input type='text' name='panel_url' value='" + escapeHtml(panelUrl) + "' placeholder='https://panel.example.com'" + ro + " spellcheck='false'>", "Public base URL used for setup links."))
+                        + Nd.wide(Nd.field("Base path", "<input type='text' name='base_path' value='" + escapeHtml(basePath) + "' placeholder='/admin'" + ro + " spellcheck='false'>", "Sub-path behind a reverse proxy; blank when served at the root.")))
+                + Nd.toggle("Use the SSL public URL", "Links and SSO use the HTTPS panel URL.", "ssl_enabled", "ssl-enabled-toggle", sslEnabled, canWrite));
+        String hooks = M3.section("webhook", "Discord webhooks", M3.chip(webhooks.size() + " configured", "neutral"),
+                "<div id='webhook-list' style='display:flex;flex-direction:column;gap:8px'>" + webhookRows + "</div>"
+                        + (webhooks.isEmpty() ? "<div id='webhook-empty' style='font-size:13px;color:var(--onv)'>No webhooks yet.</div>" : "")
+                        + (canWrite ? "<div>" + M3.button("tonal", "add", "Add webhook", "type='button' id='add-webhook-btn'") + "</div>" : ""));
+        String content = "<div data-screen-label=\"Panel settings\" style=\"display:flex;flex-direction:column;gap:16px;max-width:1100px\">"
+                + Nd.notice(message, null)
+                + "<form method='post' action='/action' id='plugin-settings-form' style='display:flex;flex-direction:column;gap:16px;margin:0'>"
+                + "<input type='hidden' name='action' value='save_plugin_settings'>"
+                + "<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(min(440px,100%),1fr));gap:16px;align-items:start'>" + general + hooks + "</div>"
+                + (canWrite ? "<div class='m3-savebar' style='display:flex;justify-content:flex-end'>" + M3.button("filled", "save", "Save settings", null) + "</div>" : "")
+                + "</form></div>"
                 + webhookScript(canWrite)
-                ;
+                + sslScript(canWrite);
+        return HtmlTemplate.page("Panel settings", "/plugin-settings", content);
+    }
 
-        return HtmlTemplate.page("Plugin Settings", "/plugin-settings", content);
+    private static String webhookRow(String index, String url, java.util.Collection<String> events, boolean canWrite) {
+        StringBuilder chips = new StringBuilder();
+        for (String evt : DiscordWebhookManager.ALL_EVENTS) {
+            boolean checked = events != null && events.contains(evt);
+            chips.append("<label class='m3-fchip'><input type='checkbox' hidden name='wh_evt_").append(index).append("_").append(evt).append("'")
+                    .append(checked ? " checked" : "").append(canWrite ? "" : " disabled").append("><span class='material-symbols-rounded m3-fchip-check'>check</span>")
+                    .append(eventLabel(evt)).append("</label>");
+        }
+        return "<div data-wh-row style='background:var(--bg);border-radius:24px;padding:12px;display:flex;flex-direction:column;gap:10px'>"
+                + "<div style='display:flex;gap:8px;align-items:center'><span class='material-symbols-rounded' style='color:var(--p)'>link</span>"
+                + "<input type='text' name='wh_url_" + index + "' value='" + escapeHtml(url) + "' placeholder='https://discord.com/api/webhooks/…'" + (canWrite ? "" : " readonly") + " spellcheck='false' style='flex:1;min-width:0;font-family:JetBrains Mono,monospace;font-size:13px'>"
+                + (canWrite ? "<button type='button' data-wh-remove title='Remove webhook' aria-label='Remove webhook' style='width:40px;height:40px;border:0;border-radius:20px;background:transparent;color:var(--onv);display:grid;place-items:center;cursor:pointer' style-hover='background:var(--ec);color:var(--oec)'><span class='material-symbols-rounded' style='font-size:20px'>delete</span></button>" : "")
+                + "</div><div style='display:flex;flex-wrap:wrap;gap:6px'>" + chips + "</div></div>";
     }
 
     private static String webhookScript(boolean canWrite) {
         if (!canWrite) return "";
-        return "<script>\n"
-                + "let whIdx = document.querySelectorAll('[data-wh-row]').length;\n"
-                + "document.getElementById('add-webhook-btn')?.addEventListener('click', () => {\n"
-                + "  const list = document.getElementById('webhook-list');\n"
-                + "  const row = document.createElement('div');\n"
-                + "  row.className = 'p-4 rounded-xl bg-white/5 border border-white/5 space-y-3';\n"
-                + "  row.setAttribute('data-wh-row', '');\n"
-                + "  const events = " + eventsJsonArray() + ";\n"
-                + "  const labels = " + eventLabelsJsonObj() + ";\n"
-                + "  let evtHtml = '';\n"
-                + "  events.forEach(e => {\n"
-                + "    evtHtml += '<label class=\"flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none\">' +\n"
-                + "      '<input type=\"checkbox\" name=\"wh_evt_'+whIdx+'_'+e+'\" class=\"rounded border-slate-600 bg-slate-800 text-primary focus:ring-primary/50\">' +\n"
-                + "      '<span>'+labels[e]+'</span></label>';\n"
-                + "  });\n"
-                + "  row.innerHTML = '<div class=\"flex items-center gap-2\">' +\n"
-                + "    '<input type=\"text\" name=\"wh_url_'+whIdx+'\" placeholder=\"https://discord.com/api/webhooks/...\" class=\"flex-1 bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white font-mono placeholder-slate-500 focus:border-primary outline-none\">' +\n"
-                + "    '<button type=\"button\" onclick=\"this.closest(\\'[data-wh-row]\\').remove()\" class=\"h-8 w-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors\"><span class=\"material-symbols-outlined text-[18px]\">delete</span></button>' +\n"
-                + "    '</div>' +\n"
-                + "    '<div class=\"flex flex-wrap gap-3 pl-1\">' + evtHtml + '</div>';\n"
-                + "  list.appendChild(row);\n"
-                + "  whIdx++;\n"
-                + "});\n"
+        String template = webhookRow("__IDX__", "", java.util.List.of(), true).replace("\\", "\\\\").replace("'", "\\'");
+        return "<script>(function(){var list=document.getElementById('webhook-list'),idx=list?list.querySelectorAll('[data-wh-row]').length:0,tpl='" + template + "';"
+                + "if(list)list.addEventListener('click',function(e){var b=e.target.closest('[data-wh-remove]');if(b)b.closest('[data-wh-row]').remove();});"
+                + "var add=document.getElementById('add-webhook-btn');if(add)add.addEventListener('click',function(){var box=document.createElement('div');box.innerHTML=tpl.split('__IDX__').join(String(idx++));var row=box.firstElementChild;list.appendChild(row);var empty=document.getElementById('webhook-empty');if(empty)empty.remove();"
+                + "if(!m3.reduced()&&row.animate)row.animate([{opacity:0,transform:'translateY(8px)'},{opacity:1,transform:'none'}],{duration:280,easing:m3.EXP});var u=row.querySelector('input[type=text]');if(u)u.focus();});"
+                + "var form=document.getElementById('plugin-settings-form');if(form)form.addEventListener('submit',function(){var rows=document.querySelectorAll('[data-wh-row]'),h=document.getElementById('wh-hidden-fields');[].forEach.call(rows,function(r,k){[].forEach.call(r.querySelectorAll('input[name^=\"wh_\"]'),function(i){i.name=i.name.replace(/^wh_(url|evt)_[^_]+/,'wh_$1_'+k);});});"
+                + "if(!h){h=document.createElement('div');h.id='wh-hidden-fields';form.appendChild(h);}h.innerHTML='<input type=\"hidden\" name=\"wh_count\" value=\"'+rows.length+'\">';});})();</script>";
+    }
 
-                // Before form submit, re-index all webhook rows for consistent parsing
-                + "document.getElementById('plugin-settings-form')?.addEventListener('submit', (e) => {\n"
-                + "  const rows = document.querySelectorAll('[data-wh-row]');\n"
-                + "  let hiddenContainer = document.getElementById('wh-hidden-fields');\n"
-                + "  if (!hiddenContainer) {\n"
-                + "    hiddenContainer = document.createElement('div');\n"
-                + "    hiddenContainer.id = 'wh-hidden-fields';\n"
-                + "    e.target.appendChild(hiddenContainer);\n"
-                + "  }\n"
-                + "  hiddenContainer.innerHTML = '';\n"
-                + "  let input = document.createElement('input');\n"
-                + "  input.type = 'hidden'; input.name = 'wh_count'; input.value = rows.length;\n"
-                + "  hiddenContainer.appendChild(input);\n"
-                + "});\n"
+    private static String sslScript(boolean canWrite) {
+        if (!canWrite) return "";
+        return "<script>\n"
+                + "(function(){\n"
+                + "  var ssl=document.getElementById('ssl-enabled-toggle');\n"
+                + "  var panelUrl=document.querySelector('input[name=\"panel_url\"]');\n"
+                + "  if(!ssl||!panelUrl)return;\n"
+                + "  function sync(){panelUrl.required=ssl.checked;}\n"
+                + "  ssl.addEventListener('change',sync);\n"
+                + "  sync();\n"
+                + "})();\n"
                 + "</script>\n";
     }
 
@@ -219,13 +125,16 @@ public class PluginSettingsPage {
             case DiscordWebhookManager.EVENT_CHAT -> "Player Chat";
             case DiscordWebhookManager.EVENT_SERVER_START_STOP -> "Server Start/Stop";
             case DiscordWebhookManager.EVENT_CONSOLE_WARNINGS -> "Console Warnings";
+            case DiscordWebhookManager.EVENT_SMART_ALERTS -> "Smart Alerts";
+            case DiscordWebhookManager.EVENT_SECURITY -> "Security";
+            case DiscordWebhookManager.EVENT_FLEET_WARNING -> "Fleet warnings";
             default -> event;
         };
     }
 
     private static String escapeHtml(String text) {
         if (text == null) return "";
-        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;");
     }
 
     private static int readIntProperty(String key, int defaultValue) {

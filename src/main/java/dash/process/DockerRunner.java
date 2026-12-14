@@ -1,7 +1,6 @@
 package dash.process;
 
 import com.github.dockerjava.api.DockerClient;
-import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.core.DefaultDockerClientConfig;
 import com.github.dockerjava.core.DockerClientBuilder;
@@ -18,6 +17,10 @@ public class DockerRunner implements ServerProcessRunner {
     private final String containerId;
 
     public DockerRunner(String containerId) {
+        // Docker container names/ids are plain tokens; anything else (paths, options, whitespace) is refused.
+        if (containerId == null || !containerId.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")) {
+            throw new IllegalArgumentException("Invalid Docker container id.");
+        }
         this.containerId = containerId;
         this.client = DockerClientBuilder.getInstance(DefaultDockerClientConfig.createDefaultConfigBuilder().build())
                 .build();
@@ -39,19 +42,9 @@ public class DockerRunner implements ServerProcessRunner {
     }
 
     @Override
-    public void sendCommand(String command) {
-        String safeCommand = command == null ? "" : command.replace("\"", "\\\"");
-        ExecCreateCmdResponse exec = client.execCreateCmd(containerId)
-                .withAttachStdout(false)
-                .withAttachStderr(false)
-                .withCmd("sh", "-lc", "printf \"%s\\n\" \"" + safeCommand + "\"")
-                .exec();
-        try {
-            client.execStartCmd(exec.getId()).exec(new com.github.dockerjava.core.command.ExecStartResultCallback())
-                    .awaitCompletion();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+    public void sendCommand(String command) throws IOException {
+        throw new IOException(
+                "Direct Docker console input is unavailable. Configure the authenticated Dash bridge for console commands.");
     }
 
     @Override
@@ -92,4 +85,3 @@ public class DockerRunner implements ServerProcessRunner {
         return in;
     }
 }
-

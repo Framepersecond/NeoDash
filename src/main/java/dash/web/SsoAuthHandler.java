@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import dash.security.BasePath;
 
 /**
  * Handles inbound SSO authentication requests from bridge servers (Dash / FabricDash).
@@ -91,9 +92,30 @@ public class SsoAuthHandler implements HttpHandler {
         String localHmacInput = normalizedUser.toLowerCase(Locale.ROOT) + ":" + timestampRaw;
         String normalizedSignature = BridgeSecurity.normalizeHex(signature);
 
-        if (!verifyAgainstKnownSecrets(localHmacInput, normalizedSignature)) {
+        String source = verifyAgainstKnownSecrets(localHmacInput, normalizedSignature);
+        if (source == null) {
             redirect(exchange, "/login?error=sso_invalid");
             return;
+        }
+        if (!source.equals(GLOBAL_SOURCE)) {
+            // NeoDash signs outbound links to its child panels as "nd_<user>:ts" with that child's bridge secret; such a
+            // link must never work as a login into NeoDash itself.
+            if (normalizedUser.toLowerCase(Locale.ROOT).startsWith("nd_")) {
+                redirect(exchange, "/login?error=sso_invalid");
+                return;
+            }
+            // A per-server bridge secret may only sign in the bridge users that came from that same server. Without
+            // this binding one leaked server secret (it lives in that server's plugin config) signed logins for every
+            // approved bridge user of every server.
+            String bindingKey = "sso_origin:" + normalizedUser.toLowerCase(Locale.ROOT);
+            String origin = databaseManager.getGlobalSetting(bindingKey, "").trim();
+            if (!origin.isEmpty() && !origin.equals(source)) {
+                redirect(exchange, "/login?error=sso_invalid");
+                return;
+            }
+            if (origin.isEmpty()) {
+                databaseManager.setGlobalSetting(bindingKey, source);
+            }
         }
 
         if (isReplay(normalizedSignature, System.currentTimeMillis())) {
@@ -108,25 +130,24 @@ public class SsoAuthHandler implements HttpHandler {
             return;
         }
 
-        webServer.createAuthenticatedSession(exchange, sessionUser);
-        redirect(exchange, "/");
+        // Same second factor as a password login: SSO proves who the user is on the other panel, not here.
+        webServer.completeSsoLogin(exchange, sessionUser);
     }
 
-    private boolean verifyAgainstKnownSecrets(String hmacInput, String normalizedSignature) {
-        // Try global SSO secret first
+    private static final String GLOBAL_SOURCE = "global";
+
+    /** "global", "server:<id>" for the secret that signed the request, or null when none matches. */
+    private String verifyAgainstKnownSecrets(String hmacInput, String normalizedSignature) {
         String globalSecret = databaseManager.getGlobalSetting("sso_secret", "").trim();
         if (!globalSecret.isBlank() && matchesSecret(hmacInput, normalizedSignature, globalSecret)) {
-            return true;
+            return GLOBAL_SOURCE;
         }
-
-        // Try each server's bridge secret
-        List<String> secrets = databaseManager.getAllBridgeSecrets();
-        for (String secret : secrets) {
-            if (matchesSecret(hmacInput, normalizedSignature, secret)) {
-                return true;
+        for (Map.Entry<String, String> entry : databaseManager.getBridgeSecretsByServer().entrySet()) {
+            if (matchesSecret(hmacInput, normalizedSignature, entry.getValue())) {
+                return "server:" + entry.getKey();
             }
         }
-        return false;
+        return null;
     }
 
     private boolean matchesSecret(String hmacInput, String normalizedSignature, String secret) {
@@ -174,7 +195,8 @@ public class SsoAuthHandler implements HttpHandler {
     }
 
     private void redirect(HttpExchange exchange, String location) throws IOException {
-        exchange.getResponseHeaders().set("Location", location);
+        exchange.getResponseHeaders().set("Location",
+                BasePath.rewriteLocation(location, BasePath.forRequest(exchange, null)));
         exchange.sendResponseHeaders(302, -1);
         exchange.close();
     }

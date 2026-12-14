@@ -1,0 +1,11 @@
+.git
+.idea
+.vscode
+*.db
+*.db-*
+*.log
+.env
+setup.token
+setup.completed
+target/*
+!target/NeoDash-2.1.jar

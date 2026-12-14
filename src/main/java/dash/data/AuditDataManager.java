@@ -18,6 +18,8 @@ public class AuditDataManager {
 
     private final Logger logger;
     private final ExecutorService writer;
+    // Hash chain + signed checkpoints (Wave 2 / H3); null only when the database could not be opened.
+    private dash.audit.AuditChainStore chain;
     private Connection connection;
 
     public AuditDataManager() {
@@ -55,6 +57,14 @@ public class AuditDataManager {
                 stmt.execute("CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_log(timestamp DESC)");
                 stmt.execute("CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_log(action)");
             }
+            try {
+                Path dir = parent == null ? Path.of(".").toAbsolutePath().normalize() : parent;
+                chain = new dash.audit.AuditChainStore(connection, dir, logger::warning, System::currentTimeMillis);
+                dash.audit.AuditChainAccess.Holder.install(chain);
+            } catch (SQLException e) {
+                chain = null;
+                logger.severe("Audit hash chain could not be prepared: " + e.getMessage());
+            }
         } catch (Exception e) {
             logger.warning("Audit DB init failed: " + e.getMessage());
         }
@@ -63,6 +73,16 @@ public class AuditDataManager {
     public void insertLog(String username, String action, String details, String ipAddress) {
         writer.submit(() -> {
             if (connection == null) {
+                return;
+            }
+            if (chain != null) {
+                try {
+                    chain.append(System.currentTimeMillis(), truncate(username != null ? username : "SYSTEM", 64),
+                            truncate(action == null ? "UNKNOWN" : action, 64), truncate(details, 2000),
+                            truncate(ipAddress != null ? ipAddress : "", 64));
+                } catch (SQLException e) {
+                    logger.warning("Failed to insert audit log: " + e.getMessage());
+                }
                 return;
             }
             try (PreparedStatement stmt = connection.prepareStatement(
@@ -147,8 +167,26 @@ public class AuditDataManager {
         }
     }
 
+    private static String truncate(String value, int max) {
+        if (value == null) {
+            return "";
+        }
+        return value.length() <= max ? value : value.substring(0, max);
+    }
+
     public void close() {
+        writer.shutdown();
+        try {
+            writer.awaitTermination(3, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
         writer.shutdownNow();
+        if (chain != null) {
+            // a last signed checkpoint over everything written until the shutdown
+            chain.checkpoint();
+            dash.audit.AuditChainAccess.Holder.uninstall(chain);
+        }
         try {
             if (connection != null && !connection.isClosed()) {
                 connection.close();

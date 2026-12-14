@@ -2,8 +2,11 @@ package dash.process;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.concurrent.TimeUnit;
 
 public class ScreenRunner implements ServerProcessRunner {
 
@@ -29,12 +32,39 @@ public class ScreenRunner implements ServerProcessRunner {
                     + "Install it (e.g. 'sudo apt install screen' / 'sudo pacman -S screen') "
                     + "and restart NeoDash.", e);
         }
-        run("screen", "-dmS", serverId, "bash", "-lc", startScript);
+        Path logDir = workingDirectory.resolve("logs");
+        Files.createDirectories(logDir);
+        Path startupLog = logDir.resolve("neodash-screen.log");
+        Files.writeString(startupLog, "", StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
+                StandardOpenOption.WRITE);
+        run("screen", "-L", "-Logfile", startupLog.toString(),
+                "-dmS", serverId, "bash", "-lc", resolveLaunchCommand());
+        try {
+            TimeUnit.MILLISECONDS.sleep(600);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while checking started screen session.", e);
+        }
+        if (!isSessionRunning()) {
+            throw new IOException("Start command exited immediately. Check logs/neodash-screen.log and logs/latest.log.");
+        }
     }
 
     @Override
     public void stop() throws IOException {
-        sendCommand("stop");
+        sendCommand(stopCommandFor(workingDirectory));
+    }
+
+    /**
+     * Paper 1.21+ can fail with `/stop` from terminal input in some environments, so Bukkit-family servers get the
+     * namespaced command. Vanilla, Fabric, Quilt and NeoForge do not know namespaced commands and need plain `stop`.
+     */
+    public static String stopCommandFor(Path root) {
+        if (root != null && (Files.isRegularFile(root.resolve("bukkit.yml")) || Files.isRegularFile(root.resolve("spigot.yml"))
+                || Files.isDirectory(root.resolve("plugins")) && !Files.isDirectory(root.resolve("mods")))) {
+            return "minecraft:stop";
+        }
+        return "stop";
     }
 
     @Override
@@ -44,8 +74,28 @@ public class ScreenRunner implements ServerProcessRunner {
 
     @Override
     public void sendCommand(String command) throws IOException {
-        String cmd = command == null ? "" : command;
-        run("screen", "-S", serverId, "-X", "stuff", cmd + "\r");
+        run("screen", "-S", serverId, "-p", "0", "-X", "stuff", escapeStuff(command) + "\r");
+    }
+
+    /**
+     * GNU screen interprets {@code ^X}, {@code \ooo} and {@code $VAR} inside a {@code stuff} argument, so console text
+     * such as {@code say hi^Mop attacker} would type a second command. Control characters are dropped and the three
+     * special characters are escaped so the text reaches the server literally.
+     */
+    public static String escapeStuff(String command) {
+        String text = command == null ? "" : command;
+        StringBuilder out = new StringBuilder(text.length() + 8);
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (Character.isISOControl(c)) {
+                out.append(' ');
+            } else if (c == '\\' || c == '^' || c == '$') {
+                out.append('\\').append(c);
+            } else {
+                out.append(c);
+            }
+        }
+        return out.toString();
     }
 
     @Override
@@ -80,6 +130,24 @@ public class ScreenRunner implements ServerProcessRunner {
             throw new IOException("Command interrupted: " + String.join(" ", command), e);
         }
     }
+
+    private String resolveLaunchCommand() {
+        return startScript == null || startScript.isBlank() ? "./start.sh" : startScript.trim();
+    }
+
+    private boolean isSessionRunning() {
+        try {
+            Process process = new ProcessBuilder("screen", "-ls")
+                    .redirectErrorStream(true)
+                    .start();
+            String output;
+            try (InputStream in = process.getInputStream()) {
+                output = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            }
+            process.waitFor(2, TimeUnit.SECONDS);
+            return output.contains("." + serverId);
+        } catch (Exception ex) {
+            return false;
+        }
+    }
 }
-
-

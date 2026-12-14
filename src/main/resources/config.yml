@@ -13,8 +13,21 @@ backups:
   directory: backups
   max-backups: 10
 
+# Use the Panel URL as the browser-facing HTTPS URL for setup links.
+ssl-enabled: false
+
 # Optional public base URL for clickable setup links (e.g. https://panel.example.com)
 panel-url: ""
+
+# Sub-path the panel is served under when it sits behind a reverse proxy,
+# e.g. "/admin" for https://example.org/admin/. NeoDash reads this from
+# Settings -> General -> Base Path (or -Dneodash.base-path=/admin), not from
+# this file. The proxy is expected to strip the prefix before forwarding
+# (nginx: proxy_pass http://127.0.0.1:PORT/ with the trailing slash; Traefik:
+# the StripPrefix middleware). When left blank, an X-Forwarded-Prefix header
+# sent by the proxy is honoured instead.
+
+
 
 # Optional Discord webhook for setup-required notifications
 setup-discord-webhook-url: ""
@@ -38,6 +51,11 @@ dash:
 # Installer FabricDash mod source (GitHub releases/latest)
 fabricdash:
   github-repo: "Framepersecond/FabricDash"
+  github-token: ""
+
+# Installer ForgeDash mod source (GitHub releases/latest)
+forgedash:
+  github-repo: "Framepersecond/ForgeDash"
   github-token: ""
 # Example:
 # discord-webhooks:

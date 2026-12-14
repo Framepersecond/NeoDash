@@ -5,8 +5,10 @@ import dash.data.DatabaseManager;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
+/** Users & roles (create, role changes, server assignment, SSO approvals) in the M3 design language. */
 public class UsersPage {
 
     public static String render(long currentUserId, Map<String, WebAuth.UserInfo> users, Iterable<String> roles, Map<String, Integer> roleValues,
@@ -29,300 +31,204 @@ public class UsersPage {
         for (String role : roles) {
             roleList.add(role);
         }
-
-        StringBuilder createRoleOptions = new StringBuilder();
-        for (String role : roleList) {
-            createRoleOptions.append("<option value='").append(escapeHtml(role)).append("'>")
-                    .append(escapeHtml(role)).append("</option>");
-        }
-
         int highestRoleValue = 0;
         for (Integer value : roleValues.values()) {
             if (value != null) {
                 highestRoleValue = Math.max(highestRoleValue, value);
             }
         }
-
         int actorRoleValue = 0;
         WebAuth.UserInfo actorInfo = users.get(actorUsername);
         if (actorIsMainAdmin) {
             actorRoleValue = highestRoleValue + 1;
         } else if (actorInfo != null) {
-            actorRoleValue = roleValues.getOrDefault(actorInfo.role().toUpperCase(), 0);
+            actorRoleValue = roleValues.getOrDefault(actorInfo.role().toUpperCase(Locale.ROOT), 0);
+        }
+        // Only roles below the actor's own rank are offered (the server enforces the same rule); lowest rank first,
+        // and the least privileged role is preselected so a careless submit never creates an administrator.
+        List<String> assignableRoles = new ArrayList<>();
+        for (String role : roleList) {
+            if (actorIsMainAdmin || roleValues.getOrDefault(role.toUpperCase(Locale.ROOT), 0) < actorRoleValue) {
+                assignableRoles.add(role);
+            }
+        }
+        final Map<String, Integer> roleRanks = roleValues;
+        assignableRoles.sort(java.util.Comparator.comparingInt((String r) -> roleRanks.getOrDefault(r.toUpperCase(Locale.ROOT), 0)));
+        StringBuilder createRoleOptions = new StringBuilder();
+        for (int i = 0; i < assignableRoles.size(); i++) {
+            String role = assignableRoles.get(i);
+            createRoleOptions.append("<option value='").append(esc(role)).append("'").append(i == 0 ? " selected" : "")
+                    .append(">").append(esc(role)).append("</option>");
         }
 
+        java.util.Set<String> systemControl = new java.util.HashSet<>();
+        dash.data.DatabaseManager db = dash.NeoDash.getDatabaseManager();
+        if (db != null) {
+            for (String name : db.getGlobalSetting("system_control_users", "").split(",")) {
+                if (!name.isBlank()) systemControl.add(name.trim().toLowerCase(Locale.ROOT));
+            }
+        }
+        boolean viewerIsMainAdmin = HtmlTemplate.isMainAdmin();
         StringBuilder usersGrid = new StringBuilder();
+        int index = 0;
         for (WebAuth.UserInfo user : users.values()) {
             String selectedRole = "MAIN_ADMIN".equalsIgnoreCase(user.role()) ? "ADMIN" : user.role();
-            int userRoleValue = user.mainAdmin() ? highestRoleValue + 1 : roleValues.getOrDefault(selectedRole.toUpperCase(), 0);
-            boolean canManageThisUser = actorIsMainAdmin || (!user.mainAdmin() && userRoleValue < actorRoleValue);
-            String userName = escapeHtml(user.username());
-            String roleName = escapeHtml(user.role());
+            int userRoleValue = user.mainAdmin() ? highestRoleValue + 1 : roleValues.getOrDefault(selectedRole.toUpperCase(Locale.ROOT), 0);
+            boolean canManage = actorIsMainAdmin || (!user.mainAdmin() && userRoleValue < actorRoleValue);
+            boolean canDelete = canManage && !user.mainAdmin() && !user.username().equals(actorUsername);
+            String userName = esc(user.username());
+            String dis = canManage ? "" : " disabled";
+            String delDis = canDelete ? "" : " disabled";
 
             StringBuilder perUserRoleOptions = new StringBuilder();
             for (String role : roleList) {
-                int candidateValue = roleValues.getOrDefault(role.toUpperCase(), 0);
+                int candidateValue = roleValues.getOrDefault(role.toUpperCase(Locale.ROOT), 0);
                 boolean assignable = actorIsMainAdmin || candidateValue < actorRoleValue;
-                boolean selected = role.equalsIgnoreCase(selectedRole);
-                perUserRoleOptions.append("<option value='").append(role).append("'")
-                        .append(assignable ? "" : " disabled")
-                        .append(selected ? " selected" : "")
-                        .append(">")
-                        .append(role)
-                        .append(" (v=").append(candidateValue).append(")")
-                        .append("</option>");
+                perUserRoleOptions.append("<option value='").append(esc(role)).append("'").append(assignable ? "" : " disabled")
+                        .append(role.equalsIgnoreCase(selectedRole) ? " selected" : "").append(">").append(esc(role))
+                        .append(" (rank ").append(candidateValue).append(")</option>");
             }
 
-            String disableClass = canManageThisUser ? "" : " opacity-50 cursor-not-allowed";
-            String roleBadgeClass = user.mainAdmin()
-                    ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
-                    : "bg-red-500/15 text-red-300 border border-red-500/35";
-            String bridgeBadge = user.bridgeUser()
-                    ? "<span class='px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider "
-                    + (user.bridgeApproved()
-                            ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'>SSO"
-                            : "bg-amber-500/20 text-amber-300 border border-amber-500/40'>SSO Pending")
-                    + "</span>"
-                    : "";
+            String chips = (user.mainAdmin() ? M3.chip("Main admin", "warn") : M3.chip(user.role(), "neutral"))
+                    + (user.bridgeUser() ? (user.bridgeApproved() ? M3.chip("SSO", "ok") : M3.chip("SSO pending", "warn")) : "")
+                    + (user.username().equals(actorUsername) ? M3.chip("You", "neutral") : "")
+                    + (!user.mainAdmin() && systemControl.contains(user.username().toLowerCase(Locale.ROOT)) ? M3.chip("System control", "primary") : "");
 
-            String transferMainAdminForm = "";
+            usersGrid.append("<article style='background:var(--scl);border-radius:32px;padding:20px;display:flex;flex-direction:column;gap:16px;min-width:0'>")
+                    .append("<div style='display:flex;align-items:center;gap:14px'>").append(M3.avatar(user.username(), index, 52, 22, 700, null))
+                    .append("<div style='flex:1;min-width:0'><div style='font-size:18px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'>").append(userName).append("</div>")
+                    .append("<div style='display:flex;gap:6px;flex-wrap:wrap;margin-top:4px'>").append(chips).append("</div></div>")
+                    .append("<form action='/users/delete' method='post' style='margin:0' ").append(M3.confirm("person_remove", "Delete " + user.username() + "?", "The account and its server assignments are removed.", "Delete", true)).append(">")
+                    .append("<input type='hidden' name='username' value='").append(userName).append("'>")
+                    .append("<button type='submit' title='Delete user' aria-label='Delete user'").append(delDis)
+                    .append(" style='width:48px;height:48px;border:0;border-radius:24px;background:var(--ec);color:var(--oec);display:flex;align-items:center;justify-content:center;cursor:pointer").append(canDelete ? "" : ";opacity:.4;cursor:not-allowed")
+                    .append("'><span class='material-symbols-rounded' style='font-size:20px'>delete</span></button></form></div>")
+                    .append("<form action='/users/update-role' method='post' style='display:flex;gap:8px;align-items:flex-end;margin:0;flex-wrap:wrap'>")
+                    .append("<input type='hidden' name='username' value='").append(userName).append("'>")
+                    .append("<div style='flex:1;min-width:180px'>").append(Nd.field("Global role", "<select name='role'" + dis + ">" + perUserRoleOptions + "</select>", null)).append("</div>")
+                    .append("<button type='submit'").append(dis).append(" style='height:48px;padding:0 18px;border:0;border-radius:16px;background:var(--sc2);color:var(--osc2);font-weight:600;cursor:pointer").append(canManage ? "" : ";opacity:.4;cursor:not-allowed").append("'>Update</button></form>")
+                    .append(serverAssignments(user, canManage, availableServers, assignmentsByUser));
+            if (viewerIsMainAdmin && !user.mainAdmin()) {
+                boolean on = systemControl.contains(user.username().toLowerCase(Locale.ROOT));
+                usersGrid.append("<div style='display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:20px;background:var(--bg)'>")
+                        .append("<span class='material-symbols-rounded' style='color:var(--p)'>power_settings_new</span>")
+                        .append("<div style='flex:1;min-width:0'><div style='font-weight:600'>NeoDash system control</div><div style='font-size:12px;color:var(--onv)'>May upload NeoDash updates, restart and stop NeoDash. Only you can change this.</div></div>")
+                        .append(M3.switchButton(on, "NeoDash system control for " + user.username(), "data-m3-manual data-nd-sysctl='" + userName + "'", false)).append("</div>");
+            }
             if (actorIsMainAdmin && !user.mainAdmin()) {
-                transferMainAdminForm = "<form action='/users/transfer-main-admin' method='post' class='mt-3' "
-                        + "onsubmit=\"return confirm('Transfer Main-Admin role to " + userName
-                        + "? You will become a normal admin.');\">"
-                        + "<input type='hidden' name='username' value='" + userName + "'>"
-                        + "<button type='submit' class='w-full sm:w-auto rounded-lg px-4 py-2 border border-amber-500/60 text-amber-300 hover:bg-amber-500/10 text-sm font-semibold transition-colors'>"
-                        + "Make Main-Admin</button>"
-                        + "</form>";
+                usersGrid.append("<form action='/users/transfer-main-admin' method='post' style='margin:0' ")
+                        .append(M3.confirm("workspace_premium", "Make " + user.username() + " main admin?", "You become a normal admin. Only one main admin can exist.", "Transfer", true)).append(">")
+                        .append("<input type='hidden' name='username' value='").append(userName).append("'>")
+                        .append("<button type='submit' style='height:40px;padding:0 16px;border-radius:20px;border:1px solid var(--ol);background:transparent;color:var(--warn);font-weight:600;display:inline-flex;align-items:center;gap:6px;cursor:pointer'><span class='material-symbols-rounded' style='font-size:18px'>workspace_premium</span>Make main admin</button></form>");
             }
-
-            usersGrid.append("<article class='rounded-2xl bg-[#1e293b] border border-slate-700/70 p-5 shadow-lg'>")
-                    .append("<div class='flex items-center justify-between gap-3 mb-4'>")
-                    .append("<h3 class='text-lg font-semibold text-white truncate'>").append(userName).append("</h3>")
-                    .append("<div class='flex items-center gap-1.5'>")
-                    .append(bridgeBadge)
-                    .append("<span class='px-2.5 py-1 rounded-full text-[11px] font-semibold uppercase tracking-wider ")
-                    .append(roleBadgeClass).append("'>")
-                    .append(user.mainAdmin() ? "MAIN ADMIN" : roleName)
-                    .append("</span>")
-                    .append("</div>")
-                    .append("</div>")
-                    .append("<form action='/users/update-role' method='post' class='space-y-3'>")
-                    .append("<input type='hidden' name='username' value='").append(userName).append("'>")
-                    .append("<label class='block text-xs uppercase tracking-wider text-slate-400'>Global Role</label>")
-                    .append("<select name='role'").append(canManageThisUser ? "" : " disabled")
-                    .append(" class='w-full bg-[#0f172a] border border-slate-600 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-cyan-500")
-                    .append(disableClass).append("'>")
-                    .append(perUserRoleOptions)
-                    .append("</select>")
-                    .append("<div class='flex flex-col sm:flex-row gap-3 mt-6 w-full'>")
-                    .append("<button type='submit'").append(canManageThisUser ? "" : " disabled")
-                    .append(" class='w-full sm:w-auto rounded-lg px-4 py-2 bg-cyan-900/50 text-cyan-300 border border-cyan-700/40 hover:bg-cyan-800/50 text-sm font-semibold transition-colors")
-                    .append(disableClass).append("'>Update Role</button>")
-                    .append("</div>")
-                    .append("</form>")
-                    .append("<form action='/users/delete' method='post' class='mt-3' onsubmit=\"return confirm('Delete user account?');\">")
-                    .append("<input type='hidden' name='username' value='").append(userName).append("'>")
-                    .append("<div class='flex flex-col sm:flex-row gap-3 mt-6 w-full'>")
-                    .append("<button type='submit'").append(canManageThisUser ? "" : " disabled")
-                    .append(" class='w-full sm:w-auto rounded-lg px-4 py-2 border border-rose-500/50 text-rose-300 hover:bg-rose-500/10 text-sm font-semibold transition-colors")
-                    .append(disableClass).append("'>Delete User</button>")
-                    .append("</div>")
-                    .append("</form>")
-                    .append(transferMainAdminForm)
-                    .append(renderServerAssignmentSection(user, canManageThisUser, availableServers, assignmentsByUser))
-                    .append(canManageThisUser ? ""
-                            : "<p class='text-[11px] text-slate-500 mt-3'>You can only manage users below your role rank.</p>")
-                    .append("</article>");
+            if (!canManage) {
+                usersGrid.append("<div style='font-size:12px;color:var(--onv);display:flex;align-items:center;gap:6px'><span class='material-symbols-rounded' style='font-size:16px'>lock</span>You can only manage users below your role rank.</div>");
+            }
+            usersGrid.append("</article>");
+            index++;
         }
 
-        String alertBox = "";
-        if (generatedCode != null && !generatedCode.isBlank()) {
-            alertBox += "<div class='mb-4 p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-sm'>"
-                    + "Generated invite code: <span class='font-mono font-bold'>" + escapeHtml(generatedCode)
-                    + "</span></div>";
-        }
-        if (message != null && !message.isBlank()) {
-            alertBox += "<div class='mb-4 p-3 rounded-lg border text-sm " + messageBannerClasses(message) + "'>"
-                    + escapeHtml(message) + "</div>";
-        }
-
-        String content = HtmlTemplate.statsHeader(currentUserId)
-                + "<main class='flex-1 p-6 overflow-auto'>"
-                + "<div class='max-w-7xl mx-auto space-y-6'>"
-                + "<section class='rounded-2xl bg-[#1e293b] border border-slate-700/70 p-6 shadow-xl'>"
-                + "<h1 class='text-2xl font-bold text-white'>User & Role Management</h1>"
-                + "<p class='text-sm text-slate-400 mt-1'>Create users and manage global role assignments.</p>"
-                + "</section>"
-                + alertBox
-                + "<section class='rounded-2xl bg-[#1e293b] border border-slate-700/70 p-6 shadow-lg'>"
-                + "<h2 class='text-lg font-semibold text-white mb-4'>Create User</h2>"
-                + "<form action='/users/create' method='post' class='w-full'>"
-                + "<div class='flex flex-col gap-2 w-full mb-4'>"
-                + "<label for='create-username' class='text-xs uppercase tracking-wider text-slate-400'>Username</label>"
-                + "<input id='create-username' name='username' required placeholder='Username' class='w-full bg-[#0f172a] border border-slate-600 rounded-lg px-3 py-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-500'>"
+        String codeBox = generatedCode == null || generatedCode.isBlank() ? ""
+                : M3.banner("key", "Generated invite code: <b style='font-family:JetBrains Mono,monospace'>" + esc(generatedCode) + "</b>", "ok");
+        String content = "<div data-screen-label=\"Users\" style=\"display:flex;flex-direction:column;gap:16px;padding-bottom:96px\">"
+                + codeBox
+                + Nd.notice(isError(message) ? null : message, isError(message) ? message : null)
+                + M3.section("person_add", "Create user", null,
+                "<form action='/users/create' method='post' style='display:flex;flex-direction:column;gap:16px;margin:0'>"
+                        + "<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:16px'>"
+                        + Nd.field("Username", "<input id='create-username' name='username' required autocomplete='off' minlength='3' maxlength='32' pattern='[A-Za-z0-9_.\\-]{3,32}'>", "3-32 characters: letters, digits, . _ -")
+                        + Nd.field("Password", "<input id='create-password' type='password' name='password' required autocomplete='new-password' minlength='12' maxlength='256'>", "At least 12 characters.")
+                        + Nd.field("Role", "<select id='create-role' name='role'>" + createRoleOptions + "</select>", null)
+                        + "</div>" + Nd.actions(M3.button("filled", "person_add", "Create user", null)) + "</form>")
+                + pendingBridgeUsers(pendingBridgeUsers, actorIsMainAdmin, roleList)
+                + "<div style='display:grid;grid-template-columns:repeat(auto-fill,minmax(min(380px,100%),1fr));gap:16px;align-items:start'>" + usersGrid + "</div>"
                 + "</div>"
-                + "<div class='flex flex-col gap-2 w-full mb-4'>"
-                + "<label for='create-password' class='text-xs uppercase tracking-wider text-slate-400'>Password</label>"
-                + "<input id='create-password' type='password' name='password' required placeholder='Password' class='w-full bg-[#0f172a] border border-slate-600 rounded-lg px-3 py-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-500'>"
-                + "</div>"
-                + "<div class='flex flex-col gap-2 w-full mb-4'>"
-                + "<label for='create-role' class='text-xs uppercase tracking-wider text-slate-400'>Role</label>"
-                + "<select id='create-role' name='role' class='w-full bg-[#0f172a] border border-slate-600 rounded-lg px-3 py-3 text-sm text-slate-100 focus:outline-none focus:border-cyan-500'>"
-                + createRoleOptions
-                + "</select>"
-                + "</div>"
-                + "<div class='flex flex-col sm:flex-row gap-3 mt-6 w-full'>"
-                + "<button type='submit' class='w-full sm:w-auto rounded-lg bg-cyan-500 hover:bg-cyan-400 text-black font-bold px-4 py-3 transition-colors'>Create User</button>"
-                + "</div>"
-                + "</form>"
-                + "</section>"
-                + renderPendingBridgeUsersSection(pendingBridgeUsers, actorIsMainAdmin, roleList)
-                + "<section>"
-                + "<div class='grid grid-cols-1 md:grid-cols-2 gap-4'>"
-                + usersGrid
-                + "</div>"
-                + "</section>"
-                + "</div>"
-                + "</main>"
-                + HtmlTemplate.statsScript();
-
+                + (viewerIsMainAdmin ? "<script>document.querySelectorAll('[data-nd-sysctl]').forEach(function(sw){sw.addEventListener('click',function(){var on=!sw.classList.contains('is-on'),name=sw.getAttribute('data-nd-sysctl');"
+                + "var go=function(){var b=new URLSearchParams();b.set('username',name);b.set('enabled',on?'true':'false');fetch('/system/access',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b.toString()}).then(function(r){return r.json();}).then(function(j){if(!j.success){m3.toast(j.error||'Not allowed');return;}sw.classList.toggle('is-on',on);sw.setAttribute('aria-checked',String(on));m3.toast(on?name+' may now update, restart and stop NeoDash':name+' no longer controls NeoDash');});};"
+                + "if(on)m3.ask({icon:'power_settings_new',title:'Trust '+name+' with NeoDash?',body:name+' will be able to install NeoDash updates, restart and stop the whole panel. Other admins cannot grant or remove this.',cta:'Allow'}).then(function(ok){if(ok)go();});else go();});});</script>" : "");
         return HtmlTemplate.page("Users", "/users", content);
     }
 
-    private static String escapeHtml(String text) {
+    private static boolean isError(String message) {
+        if (message == null || message.isBlank()) {
+            return false;
+        }
+        String lower = message.toLowerCase(Locale.ROOT);
+        return lower.contains("error") || lower.contains("failed") || lower.contains("cannot") || lower.contains("invalid");
+    }
+
+    private static String serverAssignments(WebAuth.UserInfo user, boolean canManage,
+            List<DatabaseManager.ServerRecord> availableServers,
+            Map<String, List<DatabaseManager.UserServerAssignment>> assignmentsByUser) {
+        String dis = canManage ? "" : " disabled";
+        StringBuilder options = new StringBuilder();
+        for (DatabaseManager.ServerRecord server : availableServers == null ? List.<DatabaseManager.ServerRecord>of() : availableServers) {
+            options.append("<option value='").append(server.id()).append("'>").append(esc(server.name())).append(" (#").append(server.id()).append(")</option>");
+        }
+        if (options.length() == 0) {
+            options.append("<option value=''>No servers available</option>");
+        }
+        List<DatabaseManager.UserServerAssignment> assignments = assignmentsByUser == null ? List.of()
+                : assignmentsByUser.getOrDefault(user.username(), List.of());
+        StringBuilder assigned = new StringBuilder();
+        for (DatabaseManager.UserServerAssignment assignment : assignments) {
+            assigned.append("<form action='/users/revoke-server' method='post' style='margin:0;display:inline-flex'>")
+                    .append("<input type='hidden' name='username' value='").append(esc(user.username())).append("'>")
+                    .append("<input type='hidden' name='server_id' value='").append(assignment.serverId()).append("'>")
+                    .append("<span style='min-height:48px;padding:0 0 0 14px;border-radius:24px;background:var(--bg);display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600'>")
+                    .append("<span class='material-symbols-rounded' style='font-size:16px;color:var(--p)'>dns</span>").append(esc(assignment.serverName()))
+                    .append("<button type='submit' title='Revoke' aria-label='Revoke ").append(esc(assignment.serverName())).append("'").append(dis)
+                    .append(" style='width:48px;height:48px;border:0;border-radius:24px;background:transparent;color:var(--onv);display:grid;place-items:center;cursor:pointer'><span class='material-symbols-rounded' style='font-size:16px'>close</span></button></span></form>");
+        }
+        if (assignments.isEmpty()) {
+            assigned.append("<span style='font-size:12px;color:var(--onv)'>No server assignments yet.</span>");
+        }
+        return "<div style='display:flex;flex-direction:column;gap:10px;padding-top:12px;border-top:1px solid var(--olv)'>"
+                + "<div style='font-size:12px;font-weight:600;color:var(--onv)'>Server access</div>"
+                + "<div style='display:flex;flex-wrap:wrap;gap:6px'>" + assigned + "</div>"
+                + "<form action='/users/assign-server' method='post' style='display:flex;gap:8px;margin:0;flex-wrap:wrap'>"
+                + "<input type='hidden' name='username' value='" + esc(user.username()) + "'>"
+                + "<select name='server_id'" + dis + " style='flex:1 1 160px;min-width:0;height:48px'>" + options + "</select>"
+                + "<button type='submit'" + dis + " style='height:48px;padding:0 16px;border:0;border-radius:24px;background:var(--sc2);color:var(--osc2);font-weight:600;display:inline-flex;align-items:center;gap:6px;cursor:pointer" + (canManage ? "" : ";opacity:.4") + "'><span class='material-symbols-rounded' style='font-size:18px'>add</span>Assign</button>"
+                + "</form></div>";
+    }
+
+    private static String pendingBridgeUsers(List<WebAuth.UserInfo> pending, boolean actorIsMainAdmin, List<String> roles) {
+        if (pending == null || pending.isEmpty() || !actorIsMainAdmin) {
+            return "";
+        }
+        StringBuilder roleOpts = new StringBuilder();
+        for (String role : roles) {
+            // USER first/preselected is not guaranteed by list order, so mark it explicitly.
+            roleOpts.append("<option value='").append(esc(role)).append("'").append("USER".equalsIgnoreCase(role) ? " selected" : "")
+                    .append(">").append(esc(role)).append("</option>");
+        }
+        StringBuilder cards = new StringBuilder();
+        int i = 0;
+        for (WebAuth.UserInfo user : pending) {
+            String name = esc(user.username());
+            cards.append("<div style='background:var(--bg);border-radius:24px;padding:16px;display:flex;flex-direction:column;gap:12px'>")
+                    .append("<div style='display:flex;align-items:center;gap:12px'>").append(M3.avatar(user.username(), i++, 40, 18, 700, null))
+                    .append("<div style='flex:1;font-weight:700'>").append(name).append("</div>").append(M3.chip("SSO pending", "warn")).append("</div>")
+                    .append("<div style='display:flex;gap:8px;flex-wrap:wrap;align-items:center'>")
+                    .append("<form action='/bridge-users/approve' method='post' style='display:flex;gap:8px;margin:0;flex:1;min-width:220px'>")
+                    .append("<input type='hidden' name='username' value='").append(name).append("'>")
+                    .append("<select name='role' style='flex:1;min-width:0;height:48px'>").append(roleOpts).append("</select>")
+                    .append("<button type='submit' style='height:48px;padding:0 16px;border:0;border-radius:24px;background:var(--p);color:var(--op);font-weight:600;cursor:pointer'>Approve</button></form>")
+                    .append("<form action='/bridge-users/deny' method='post' style='margin:0' ").append(M3.confirm("block", "Deny " + user.username() + "?", "The bridge user is removed.", "Deny", true)).append(">")
+                    .append("<input type='hidden' name='username' value='").append(name).append("'>")
+                    .append("<button type='submit' style='height:48px;padding:0 16px;border-radius:24px;border:1px solid var(--ol);background:transparent;color:var(--e);font-weight:600;cursor:pointer'>Deny</button></form>")
+                    .append("</div></div>");
+        }
+        return M3.section("how_to_reg", "Pending SSO users", M3.chip(String.valueOf(pending.size()), "warn"),
+                "<div style='font-size:13px;color:var(--onv)'>These users signed in via SSO from a bridge server and wait for approval.</div>"
+                        + "<div style='display:grid;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));gap:12px'>" + cards + "</div>");
+    }
+
+    private static String esc(String text) {
         if (text == null) {
             return "";
         }
-        return text.replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-                .replace("\"", "&quot;")
-                .replace("'", "&#39;");
-    }
-
-    private static String messageBannerClasses(String message) {
-        if (message == null || message.isBlank()) {
-            return "bg-sky-900/40 text-sky-300 border-sky-700/50";
-        }
-        String lower = message.toLowerCase(java.util.Locale.ROOT);
-        if (containsAny(lower, "success", "created", "updated", "deleted")) {
-            return "bg-emerald-900/40 text-emerald-400 border-emerald-700/50";
-        }
-        if (containsAny(lower, "error", "failed", "cannot", "invalid")) {
-            return "bg-red-900/40 text-red-400 border-red-700/50";
-        }
-        return "bg-sky-900/40 text-sky-300 border-sky-700/50";
-    }
-
-    private static boolean containsAny(String text, String... tokens) {
-        for (String token : tokens) {
-            if (text.contains(token)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static String renderServerAssignmentSection(WebAuth.UserInfo user, boolean canManageThisUser,
-            List<DatabaseManager.ServerRecord> availableServers,
-            Map<String, List<DatabaseManager.UserServerAssignment>> assignmentsByUser) {
-        String disableClass = canManageThisUser ? "" : " opacity-50 cursor-not-allowed";
-        String disabledAttr = canManageThisUser ? "" : " disabled";
-
-        StringBuilder serverOptions = new StringBuilder();
-        for (DatabaseManager.ServerRecord server : availableServers == null ? List.<DatabaseManager.ServerRecord>of() : availableServers) {
-            serverOptions.append("<option value='").append(server.id()).append("'>")
-                    .append(escapeHtml(server.name())).append(" (#").append(server.id()).append(")")
-                    .append("</option>");
-        }
-        if (serverOptions.length() == 0) {
-            serverOptions.append("<option value=''>No servers available</option>");
-        }
-
-        StringBuilder assigned = new StringBuilder();
-        List<DatabaseManager.UserServerAssignment> assignments = assignmentsByUser == null
-                ? List.of()
-                : assignmentsByUser.getOrDefault(user.username(), List.of());
-        if (assignments.isEmpty()) {
-            assigned.append("<p class='text-xs text-slate-500'>No server assignments yet.</p>");
-        } else {
-            for (DatabaseManager.UserServerAssignment assignment : assignments) {
-                assigned.append("<div class='flex items-center justify-between gap-2 rounded-lg bg-[#0f172a] border border-slate-700/60 px-3 py-2'>")
-                        .append("<div class='text-xs'>")
-                        .append("<p class='text-slate-200'>").append(escapeHtml(assignment.serverName())).append("</p>")
-                        .append("</div>")
-                        .append("<form action='/users/revoke-server' method='post'>")
-                        .append("<input type='hidden' name='username' value='").append(escapeHtml(user.username())).append("'>")
-                        .append("<input type='hidden' name='server_id' value='").append(assignment.serverId()).append("'>")
-                        .append("<button type='submit'").append(disabledAttr)
-                        .append(" class='px-2.5 py-1 rounded-md border border-rose-500/50 text-rose-300 text-[11px] hover:bg-rose-500/10")
-                        .append(disableClass).append("'>Revoke</button>")
-                        .append("</form>")
-                        .append("</div>");
-            }
-        }
-
-        return "<div class='mt-4 pt-4 border-t border-slate-700/60'>"
-                + "<p class='text-xs uppercase tracking-wider text-slate-400 mb-2'>Server Assignment</p>"
-                + "<form action='/users/assign-server' method='post' class='grid grid-cols-1 md:grid-cols-[1fr_110px] gap-2'>"
-                + "<input type='hidden' name='username' value='" + escapeHtml(user.username()) + "'>"
-                + "<select name='server_id'" + disabledAttr
-                + " class='bg-[#0f172a] border border-slate-600 rounded-lg px-3 py-2 text-xs text-slate-100" + disableClass + "'>"
-                + serverOptions
-                + "</select>"
-                + "<div class='flex flex-col sm:flex-row gap-3 mt-6 w-full md:mt-0'>"
-                + "<button type='submit'" + disabledAttr
-                + " class='w-full sm:w-auto rounded-lg bg-cyan-900/50 text-cyan-300 border border-cyan-700/40 text-xs font-semibold px-3 py-2 hover:bg-cyan-800/50" + disableClass + "'>Assign</button>"
-                + "</div>"
-                + "</form>"
-                + "<div class='grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 w-full mt-2'>"
-                + assigned
-                + "</div>"
-                + "</div>";
-    }
-
-    private static String renderPendingBridgeUsersSection(List<WebAuth.UserInfo> pendingBridgeUsers,
-            boolean actorIsMainAdmin, List<String> roles) {
-        if (pendingBridgeUsers == null || pendingBridgeUsers.isEmpty() || !actorIsMainAdmin) {
-            return "";
-        }
-
-        StringBuilder roleOpts = new StringBuilder();
-        for (String role : roles) {
-            roleOpts.append("<option value='").append(escapeHtml(role)).append("'>")
-                    .append(escapeHtml(role)).append("</option>");
-        }
-
-        StringBuilder cards = new StringBuilder();
-        for (WebAuth.UserInfo pending : pendingBridgeUsers) {
-            String name = escapeHtml(pending.username());
-            cards.append("<div class='rounded-xl bg-[#0f172a] border border-amber-500/30 p-4'>")
-                    .append("<div class='flex items-center justify-between mb-3'>")
-                    .append("<span class='text-white font-semibold'>").append(name).append("</span>")
-                    .append("<span class='px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase bg-amber-500/20 text-amber-300 border border-amber-500/40'>SSO Pending</span>")
-                    .append("</div>")
-                    .append("<form action='/bridge-users/approve' method='post' class='flex flex-col sm:flex-row items-end gap-2 mb-2'>")
-                    .append("<input type='hidden' name='username' value='").append(name).append("'>")
-                    .append("<select name='role' class='flex-1 bg-[#1e293b] border border-slate-600 rounded-lg px-3 py-2 text-xs text-slate-100'>")
-                    .append(roleOpts)
-                    .append("</select>")
-                    .append("<button type='submit' class='rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-4 py-2 transition-colors'>Approve</button>")
-                    .append("</form>")
-                    .append("<form action='/bridge-users/deny' method='post' onsubmit=\"return confirm('Deny and remove this bridge user?');\">")
-                    .append("<input type='hidden' name='username' value='").append(name).append("'>")
-                    .append("<button type='submit' class='rounded-lg border border-rose-500/50 text-rose-300 hover:bg-rose-500/10 text-xs font-semibold px-4 py-2 transition-colors'>Deny</button>")
-                    .append("</form>")
-                    .append("</div>");
-        }
-
-        return "<section class='rounded-2xl bg-[#1e293b] border border-amber-500/30 p-6 shadow-lg'>"
-                + "<h2 class='text-lg font-semibold text-amber-300 mb-4'>Pending Bridge Users (SSO)</h2>"
-                + "<p class='text-xs text-slate-400 mb-4'>These users signed in via SSO from a bridge server and are awaiting your approval.</p>"
-                + "<div class='grid grid-cols-1 md:grid-cols-2 gap-4'>"
-                + cards
-                + "</div>"
-                + "</section>";
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;");
     }
 }
-
