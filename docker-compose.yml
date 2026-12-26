@@ -3,11 +3,13 @@ services:
     build:
       context: .
       args:
-        JAR_FILE: target/NeoDash-3.0.0.jar
+        JAR_FILE: target/NeoDash-3.1.0.jar
     restart: unless-stopped
     init: true
     ports:
       - "${PANEL_PORT:-8080}:8080"
+      # Ports of the Minecraft servers you create. Players can only join through ports listed here.
+      # - "25565-25575:25565-25575"
     environment:
       NEODASH_DATA_PATH: /app/data
       NEODASH_SERVER_PATH: /app/servers
@@ -21,7 +23,8 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    pids_limit: 512
+    # Every Minecraft server needs 100 to 200 threads.
+    pids_limit: ${PIDS_LIMIT:-4096}
     stop_grace_period: 30s
 
 volumes:

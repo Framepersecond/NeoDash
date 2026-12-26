@@ -40,6 +40,7 @@ public final class SecurityRegressionTest {
     }
 
     public static void main(String[] args) throws Exception {
+        dash.JavaNeedTest.main(args);
         testSetupTokenIsInvalidatedAfterOneUse();
         testSetupTokenExpires();
         testSetupTokenIsNotRenderedOrWorldReadable();
@@ -75,6 +76,7 @@ public final class SecurityRegressionTest {
         BetaRemovalTest.run();
         BackupDiffUptimeTest.run();
         QolFeaturesTest.run();
+        UiPrefsModuleTest.run();
         System.out.println("NeoDash security regression tests passed.");
     }
 
@@ -369,6 +371,12 @@ public final class SecurityRegressionTest {
                 "local webhook targets must be rejected");
         check(!DiscordWebhookPolicy.isAllowed("https://discord.com.evil.test/api/webhooks/123/token"),
                 "lookalike Discord domains must be rejected");
+        check(DiscordWebhookPolicy.isAllowed("https://discord.com/api/v10/webhooks/123/token"),
+                "versioned Discord webhook paths must be accepted");
+        check(!DiscordWebhookPolicy.isAllowed("https://discord.com/api/v10/channels/123"),
+                "other Discord API paths must be rejected");
+        check(!DiscordWebhookPolicy.isAllowed("http://discord.com/api/v10/webhooks/123/token"),
+                "versioned webhooks must still use HTTPS");
     }
 
     private static void testPublicDownloadPolicy() throws Exception {

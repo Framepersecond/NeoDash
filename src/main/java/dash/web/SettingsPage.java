@@ -123,7 +123,12 @@ public class SettingsPage {
                 "<div style='font-size:13px;color:var(--onv)'>Disabled features disappear from the navigation and reject page, action and API access.</div>"
                         + "<form method='post' action='/settings' style='display:flex;flex-direction:column;gap:12px;margin:0'><input type='hidden' name='feature_settings' value='true'>"
                         + "<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:8px'>" + rows + "</div>"
-                        + Nd.actions(M3.button("filled", "save", "Save features", null)) + "</form>");
+                        + Nd.actions(M3.button("filled", "save", "Save features", null)) + "</form>"
+                        + "<form id=\"page-setup\" action=\"/settings\" method=\"post\" data-m3-full style=\"margin:20px 0 0;padding:16px;border-radius:24px;background:var(--bg);display:flex;flex-direction:column;gap:12px\" "
+                + M3.confirm("restart_alt", "Set up the pages again?", "The menu and the feature switches are set to this selection. Your data and all other settings stay.", "Apply", false) + "><input type='hidden' name='page_setup' value='true'>"
+                + "<div><b style=\"display:block;font-size:16px\">Set up the pages again</b><span style=\"display:block;margin-top:2px;font-size:13px;line-height:18px;color:var(--onv)\">Choose which pages the menu shows, like in the first setup. You can change this as often as you like.</span></div>"
+                + SetupPage.profileOptions(FeatureFlags.setupProfile())
+                + "<div>" + M3.button("filled", "restart_alt", "Apply selection", null) + "</div></form>");
     }
 
     /** @deprecated Use {@link #render(String, boolean, String, int)} */

@@ -1,10 +1,10 @@
 # NeoDash
 
-**Version 3.0 - Material 3 Expressive interface and full language support**
+**Version 3.1 - Minecraft 26.4 installers with automatic Java**
 
 NeoDash manages multiple Minecraft servers from one self-hosted interface. It combines lifecycle control, provisioning, users and roles, backups, offline recovery, Guardian, plugin/mod handoff and a fleet-aware Intelligence Center.
 
-[![Version](https://img.shields.io/badge/version-3.0.0-22d3ee)](#release-status)
+[![Version](https://img.shields.io/badge/version-3.1.0-22d3ee)](#release-status)
 [![Java](https://img.shields.io/badge/Java-21%2B-f97316)](#requirements)
 [![Linux](https://img.shields.io/badge/Linux-native-22c55e)](#installation)
 [![systemd](https://img.shields.io/badge/systemd-supported-22c55e)](#installation)
@@ -89,7 +89,7 @@ java \
   -Dneodash.port=8080 \
   -Dneodash.serverDir=/home/user/servers \
   -Dneodash.dataDir=/home/user/NeoDash/data \
-  -jar NeoDash-3.0.0.jar
+  -jar NeoDash-3.1.0.jar
 ```
 
 ### Docker
@@ -99,7 +99,7 @@ mvn clean package
 docker compose up -d
 ```
 
-The container runs as UID/GID `10001:10001` with a read-only root filesystem and dropped Linux capabilities. Host-mounted data and server directories must already be writable by that identity. Native Linux remains the preferred deployment when direct `screen`, JMX, startup script and host path access is required.
+The container runs as UID/GID `10001:10001` with a read-only root filesystem and dropped Linux capabilities. Host-mounted data and server directories must already be writable by that identity. Java versions that NeoDash installs for your servers are kept in the data volume. Players can only join through published ports: remove the `#` in front of the port range in `docker-compose.yml` and give your servers ports from that range. Native Linux remains the preferred deployment when direct `screen`, JMX, startup script and host path access is required.
 
 
 ## Hosting behind a reverse proxy
@@ -136,13 +136,13 @@ Use NeoDash behind TLS or a trusted reverse proxy and expose it only to staff ne
 
 ## Release Status
 
-Current release: **NeoDash 3.0.0**
+Current release: **NeoDash 3.1.0**
 
-See [RELEASE_NOTES.md](./RELEASE_NOTES.md), [GITHUB_RELEASE_2.4.md](./GITHUB_RELEASE_2.4.md) and [MODRINTH_README.md](./MODRINTH_README.md).
+See [RELEASE_NOTES.md](./RELEASE_NOTES.md) and the [releases](https://github.com/Framepersecond/NeoDash/releases).
 
 ## License
 
-BSD 3-Clause. See `LICENSE` for details.
+GNU Affero General Public License v3.0. See `LICENSE` for details.
 
 ## Partner
 

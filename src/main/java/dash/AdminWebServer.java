@@ -133,10 +133,6 @@ public class AdminWebServer {
     private static final String PACKWIZ_INSTALLER_URL =
             "https://github.com/packwiz/packwiz-installer-bootstrap/releases/latest/download/packwiz-installer-bootstrap.jar";
     private static final String DASH_MODRINTH_PROJECT = "dash-dashboard";
-    private static final Set<String> SUPPORTED_INSTALL_VERSIONS = Set.of(
-            "1.16.5", "1.17.1", "1.18.2", "1.19.4", "1.20", "1.20.1", "1.20.2", "1.20.4", "1.20.6",
-            "1.21", "1.21.1", "1.21.2", "1.21.3", "1.21.4", "1.21.5", "1.21.6", "1.21.7",
-            "1.21.8", "1.21.9", "1.21.10", "1.21.11", "26.1", "26.2", "26.3", "latest");
     private static final Path SETUP_COMPLETED_FLAG = Path
             .of(System.getProperty("neodash.setupFlag", "setup.completed"))
             .toAbsolutePath()
@@ -4936,6 +4932,8 @@ public class AdminWebServer {
         }
     }
 
+    /** Java major versions Mojang names for Minecraft releases newer than {@link JavaNeed} knows. */
+    private final Map<String, Integer> mojangJavaMajors = new java.util.concurrent.ConcurrentHashMap<>();
     /** Live version lists per server type, cached for ten minutes. */
     private final Map<String, Object[]> installVersionCache = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -5043,8 +5041,8 @@ public class AdminWebServer {
                             String binary = installer.resolveJavaBinaryForVersion(version);
                             out.addProperty("javaMajor", major);
                             out.addProperty("javaBinary", binary);
-                            out.addProperty("javaFound", !"java".equals(binary) || systemJavaMajor() >= major);
-                            out.addProperty("systemJavaMajor", systemJavaMajor());
+                            out.addProperty("javaFound", HostCheck.findJava(major) != null);
+                            out.addProperty("panelRuns", JavaNeed.panelSupports(version));
                         }
                     }
                     case "/api/install/assist/buildtools" -> {
@@ -5153,7 +5151,7 @@ public class AdminWebServer {
             case "VANILLA" -> "";
             default -> "Dash";
         };
-        if (pkg.isEmpty()) return "";
+        if (pkg.isEmpty() || !JavaNeed.panelSupports(mcVersion)) return "";
         if (localBridgeJar(pkg, mcVersion).isPresent()) return "library";
         if ("Dash".equals(pkg)) return "github";
         String key = pkg + "|" + mcVersion;
@@ -5216,15 +5214,20 @@ public class AdminWebServer {
     }
 
     /** Downloads the newest Temurin JDK of a major version (SHA-256 verified) into ~/.jdks and returns its java binary. */
-    private synchronized String installTemurin(int major) throws Exception {
-        if (major != 17 && major != 21 && major != 25) throw new IllegalArgumentException("Only Java 17, 21 and 25 can be installed here.");
-        String existing = HostCheck.findJava(major);
+    private String installTemurin(int major) throws Exception {
+        return installTemurin(major, false);
+    }
+
+    private synchronized String installTemurin(int major, boolean compiler) throws Exception {
+        if (major != 8 && major != 17 && major != 21 && (major < 25 || major > 99)) throw new IllegalArgumentException("Only Java 8, 17, 21, 25 and newer can be installed here.");
+        String existing = compiler ? HostCheck.findJdk(major) : HostCheck.findJava(major);
         if (existing != null && !existing.startsWith("java on")) return existing;
         String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         if (os.contains("win")) throw new IllegalStateException("On Windows, install Temurin " + major + " from adoptium.net.");
         String arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
         String apiArch = arch.contains("aarch64") || arch.contains("arm64") ? "aarch64" : "x64";
-        String apiOs = os.contains("mac") ? "mac" : "linux";
+        // Alpine (the NeoDash Docker image) uses musl: the normal Linux build does not start there.
+        String apiOs = os.contains("mac") ? "mac" : Files.exists(Path.of("/etc/alpine-release")) ? "alpine-linux" : "linux";
         ServerInstallHandler installer = new ServerInstallHandler();
         JsonObject asset = installer.fetchJsonElement("https://api.adoptium.net/v3/assets/latest/" + major + "/hotspot?architecture=" + apiArch
                 + "&image_type=jdk&os=" + apiOs + "&vendor=eclipse").getAsJsonArray().get(0).getAsJsonObject();
@@ -5486,12 +5489,12 @@ public class AdminWebServer {
             ServerInstallHandler installer = new ServerInstallHandler();
             int major = installer.resolvePreferredJavaMajor(serverMinecraftVersion(ctx));
             String found = HostCheck.findJava(major);
-            return found == null ? installTemurin(major) : ("java on PATH".equals(found) ? "java" : found);
+            return found == null ? installTemurin(major) : found;
         }
         if (c.matches("17|21|25")) {
             int major = Integer.parseInt(c);
             String found = HostCheck.findJava(major);
-            return found == null ? installTemurin(major) : ("java on PATH".equals(found) ? "java" : found);
+            return found == null ? installTemurin(major) : found;
         }
         Path path = Path.of(c);
         if (!Files.isRegularFile(path) || !Files.isExecutable(path)) {
@@ -6525,18 +6528,6 @@ public class AdminWebServer {
         return -1L;
     }
 
-    private int systemJavaMajor() {
-        try {
-            Process process = new ProcessBuilder("java", "-version").redirectErrorStream(true).start();
-            String text = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
-            Matcher matcher = Pattern.compile("version \"(\\d+)").matcher(text);
-            return matcher.find() ? Integer.parseInt(matcher.group(1)) : -1;
-        } catch (Exception ex) {
-            return -1;
-        }
-    }
-
     /** [version, note] newest first; note is "" or "beta" (only prerelease loader builds exist). */
     private List<String[]> installVersions(ServerInstallHandler installer, String type) {
         Object[] cached = installVersionCache.get(type);
@@ -6552,6 +6543,18 @@ public class AdminWebServer {
                     for (JsonElement v : family.getValue().getAsJsonArray()) {
                         String id = v.getAsString();
                         if (!id.contains("-")) out.add(new String[]{id, ""});
+                    }
+                }
+                // Fresh Minecraft versions only have alpha or beta Paper builds for a while: say so, and do not preselect them.
+                out.sort((a, b) -> ManualUpdate.compare(b[0], a[0]));
+                for (String[] v : out.subList(0, Math.min(3, out.size()))) {
+                    try {
+                        JsonElement builds = installer.fetchJsonElement("https://fill.papermc.io/v3/projects/paper/versions/" + v[0] + "/builds");
+                        boolean stable = false;
+                        for (JsonElement b : builds.getAsJsonArray()) stable |= installer.isPaperStableBuild(b.getAsJsonObject());
+                        if (!stable) v[1] = "beta";
+                    } catch (RuntimeException ex) {
+                        logger.fine("No build channel for Paper " + v[0] + ": " + ex.getMessage());
                     }
                 }
             }
@@ -6611,16 +6614,11 @@ public class AdminWebServer {
         static final String BUILD_TOOLS_URL = "https://hub.spigotmc.org/jenkins/job/BuildTools/lastSuccessfulBuild/artifact/target/BuildTools.jar";
         private static final String NEOFORGE_MAVEN_BASE = "https://maven.neoforged.net/releases/net/neoforged/neoforge";
         private static final String NEOFORGE_LEGACY_MAVEN_BASE = "https://maven.neoforged.net/releases/net/neoforged/forge";
-        private static final String PAPER_USER_AGENT = "NeoDash/3.0.0";
+        private static final String PAPER_USER_AGENT = "NeoDash/3.1.0";
         private static final String GITHUB_INSTALLER_USER_AGENT = "NeoDash-Installer";
         private static final Pattern MAJOR_MINOR_VERSION_PATTERN = Pattern.compile("^(\\d+)\\.(\\d+).*");
         private static final Pattern MAVEN_METADATA_VERSION_PATTERN =
                 Pattern.compile("<version>\\s*([^<\\s]+)\\s*</version>");
-        private static final Set<String> SUPPORTED_INSTALL_VERSIONS = Set.of(
-                "26.3", "26.2", "26.1", "1.21.11", "1.21.10", "1.21.9", "1.21.8", "1.21.7", "1.21.6",
-                "1.21.5", "1.21.4", "1.21.3", "1.21.2", "1.21.1", "1.21", "1.20.6", "1.20.4",
-                "1.20.1", "1.19.4", "1.18.2", "1.16.5", "1.12.2", "1.8.8");
-
         @Override
         public void handle(HttpExchange exchange) throws IOException {
             if (!ensureAuthenticated(exchange, false)) {
@@ -6743,17 +6741,6 @@ public class AdminWebServer {
                 return;
             }
 
-            // Java the server (and NeoForge/Quilt installers, BuildTools) needs must exist, otherwise the install ends
-            // in a server that cannot start.
-            int neededJava = resolvePreferredJavaMajor(version);
-            boolean javaNeededNow = isChecked(params, "start_after")
-                    || List.of("NEOFORGE", "QUILT", "SPIGOT", "BUKKIT").contains(serverType);
-            if (javaNeededNow && HostCheck.findJava(neededJava) == null) {
-                sendJsonError(exchange, 400, "Minecraft " + version + " needs Java " + neededJava + ", which is not installed on this machine. "
-                        + "Click \"Install Java " + neededJava + "\" in the version section, then try again.");
-                return;
-            }
-
             // ── Set up progress tracking ──
             List<String> installLog = new CopyOnWriteArrayList<>();
             installProgressByUser.put(userId, installLog);
@@ -6798,9 +6785,7 @@ public class AdminWebServer {
                         throw new IllegalArgumentException("Modpacks are only supported on Fabric/Quilt.");
                     }
 
-                    String resolvedJavaBinary = requiresBuildTools(effectiveServerType)
-                            ? resolveJdkBinaryForVersion(fVersion)
-                            : resolvePreferredJavaBinary(fVersion);
+                    String resolvedJavaBinary = provideJava(fVersion, requiresBuildTools(effectiveServerType), installLog);
 
                     appendInstallLog(installLog, "Step 4: Downloading base server files for " + effectiveServerType + "...");
                     Path serverJar = fInstallDir.resolve("server.jar");
@@ -6853,7 +6838,8 @@ public class AdminWebServer {
                         }
                     }
 
-                    boolean supportsBridgeIntegration = supportsBridgeIntegration(effectiveServerType);
+                    boolean panelRuns = JavaNeed.panelSupports(fVersion);
+                    boolean supportsBridgeIntegration = fUsePluginInterface && panelRuns && supportsBridgeIntegration(effectiveServerType);
                     boolean useFabricDashBridge = usesFabricDashBridge(effectiveServerType);
                     boolean useForgeDashBridge = usesForgeDashBridge(effectiveServerType);
                     if (supportsBridgeIntegration) {
@@ -6868,10 +6854,12 @@ public class AdminWebServer {
                                 installLatestFabricDashPlugin(modsDir, fVersion, installLog);
                                 try {
                                     ensureFabricApi(modsDir, fVersion, installLog);
+                                    if ("QUILT".equals(effectiveServerType)) requireQuiltRunsFabricApi(fInstallDir, modsDir);
                                 } catch (Exception apiEx) {
                                     // Never leave FabricDash without its dependency: the server would refuse to start.
                                     Files.deleteIfExists(modsDir.resolve("FabricDash.jar"));
                                     appendInstallLog(installLog, "Step 8: FabricDash was removed again because Fabric API is unavailable: " + apiEx.getMessage());
+                                    supportsBridgeIntegration = false;
                                 }
                             } else {
                                 Path pluginsDir = fInstallDir.resolve("plugins");
@@ -6885,8 +6873,9 @@ public class AdminWebServer {
                                     "Step 8: " + packageName + " auto-download failed (installer continues): " + dashJarEx.getMessage());
                         }
                     } else {
-                        appendInstallLog(installLog,
-                                "Step 8: Skipping bridge package injection for " + effectiveServerType + " servers.");
+                        appendInstallLog(installLog, panelRuns
+                                ? "Step 8: Installed without the web panel."
+                                : "Step 8: The web panel needs Minecraft " + JavaNeed.PANEL_FROM + " or newer, so this server runs without it.");
                     }
 
                     appendInstallLog(installLog, "Step 10: Writing EULA and start script...");
@@ -6953,7 +6942,7 @@ public class AdminWebServer {
                             "127.0.0.1",
                             fBridgePort,
                             effectiveServerType,
-                            fUsePluginInterface);
+                            supportsBridgeIntegration);
                     if (serverId <= 0) {
                         throw new IllegalStateException("Failed to register server in database.");
                     }
@@ -7067,10 +7056,6 @@ public class AdminWebServer {
             return "Dash";
         }
 
-        private String resolvePreferredJavaBinary(String version) {
-            return resolveJavaBinaryForVersion(version);
-        }
-
         private boolean requiresBuildTools(String type) {
             String normalized = trimToEmpty(type).toUpperCase(Locale.ROOT);
             return "SPIGOT".equals(normalized) || "BUKKIT".equals(normalized);
@@ -7078,132 +7063,51 @@ public class AdminWebServer {
 
         private String resolveJavaBinaryForVersion(String mcVersion) {
             int targetMajor = resolvePreferredJavaMajor(mcVersion);
-            List<String> candidates = new ArrayList<>();
-
-            // Check user's ~/.jdks/ directory (IntelliJ/Toolbox JDK location)
-            String userHome = System.getProperty("user.home");
-            if (userHome != null) {
-                Path jdksRoot = Path.of(userHome, ".jdks");
-                if (Files.isDirectory(jdksRoot)) {
-                    String prefix = "temurin-" + targetMajor + ".";
-                    try (var stream = Files.list(jdksRoot)) {
-                        stream.filter(Files::isDirectory)
-                                .filter(p -> p.getFileName().toString().startsWith(prefix))
-                                .sorted(Comparator.comparing((Path p) -> p.getFileName().toString()).reversed())
-                                .map(p -> p.resolve("bin").resolve("java").toString())
-                                .forEach(candidates::add);
-                    } catch (IOException ignored) {
-                    }
-                }
+            String found = HostCheck.findJava(targetMajor);
+            if (found != null) {
+                return found;
             }
-
-            candidates.add("/usr/lib/jvm/java-" + targetMajor + "-openjdk/bin/java");
-            candidates.add("/usr/lib/jvm/temurin-" + targetMajor + "-jdk/bin/java");
-            candidates.add("/usr/lib/jvm/java-" + targetMajor + "-temurin/bin/java");
-
-            for (String candidate : candidates) {
-                if (candidate == null || candidate.isBlank()) {
-                    continue;
-                }
-                File javaFile = new File(candidate);
-                if (javaFile.exists() && javaFile.canExecute()) {
-                    return javaFile.getAbsolutePath();
-                }
-            }
-
             logger.warning("Installer Java resolver fallback: no Java " + targetMajor
                     + " binary found for Minecraft " + mcVersion + ". Falling back to system 'java'.");
             return "java";
         }
 
-        private String resolveJdkBinaryForVersion(String mcVersion) {
-            int targetMajor = resolvePreferredJavaMajor(mcVersion);
-            List<Path> javaCandidates = new ArrayList<>();
-
-            javaCandidates.addAll(findTemurinJdkJavaCandidates(targetMajor));
-            javaCandidates.add(Path.of("/usr/lib/jvm/java-" + targetMajor + "-openjdk/bin/java"));
-            javaCandidates.add(Path.of("/usr/lib/jvm/temurin-" + targetMajor + "-jdk/bin/java"));
-            javaCandidates.add(Path.of("/usr/lib/jvm/java-" + targetMajor + "-temurin/bin/java"));
-
-            boolean foundJreWithoutCompiler = false;
-            for (Path javaPath : javaCandidates) {
-                if (javaPath == null || !Files.isRegularFile(javaPath) || !Files.isExecutable(javaPath)) {
-                    continue;
+        /** Java for the start script or BuildTools; downloads the matching Temurin JDK when this machine has none. */
+        private String provideJava(String mcVersion, boolean compiler, List<String> installLog) throws Exception {
+            int major = resolvePreferredJavaMajor(mcVersion);
+            String found = compiler ? HostCheck.findJdk(major) : HostCheck.findJava(major);
+            if (found == null) {
+                appendInstallLog(installLog, "Installing Java " + major + " (Temurin, checksum verified) for Minecraft " + mcVersion + "...");
+                try {
+                    found = installTemurin(major, compiler);
+                } catch (Exception ex) {
+                    throw new IOException("Minecraft " + mcVersion + " needs Java " + major + " and it could not be installed: " + rootMessage(ex), ex);
                 }
-                Path javacPath = javaPath.getParent() == null ? null : javaPath.getParent().resolve("javac");
-                if (javacPath != null && Files.isRegularFile(javacPath) && Files.isExecutable(javacPath)) {
-                    return javaPath.toString();
-                }
-                foundJreWithoutCompiler = true;
             }
-
-            if (foundJreWithoutCompiler) {
-                throw new IllegalStateException(
-                        "BuildTools requires a JDK (Java Development Kit), but only a JRE was found.");
-            }
-
-            throw new IllegalStateException("Missing JDK " + targetMajor
-                    + " for Minecraft " + mcVersion + ". Install a matching JDK and retry.");
-        }
-
-        private List<Path> findTemurinJdkJavaCandidates(int targetMajor) {
-            String userHome = System.getProperty("user.home");
-            if (userHome == null) return List.of();
-            Path jdksRoot = Path.of(userHome, ".jdks");
-            if (!Files.isDirectory(jdksRoot)) {
-                return List.of();
-            }
-            String prefix = "temurin-" + targetMajor + ".";
-            List<Path> matches = new ArrayList<>();
-            try (java.util.stream.Stream<Path> stream = Files.list(jdksRoot)) {
-                stream.filter(Files::isDirectory)
-                        .filter(path -> path.getFileName().toString().startsWith(prefix))
-                        .sorted(Comparator.comparing((Path path) -> path.getFileName().toString()).reversed())
-                        .map(path -> path.resolve("bin").resolve("java"))
-                        .forEach(matches::add);
-            } catch (IOException ignored) {
-            }
-            return matches;
+            return found;
         }
 
         private int resolvePreferredJavaMajor(String version) {
             String normalized = trimToEmpty(version);
-            if (normalized.isBlank()) {
-                return 25;
+            if (!JavaNeed.beyondTable(normalized)) {
+                return JavaNeed.major(normalized);
             }
-            Matcher matcher = MAJOR_MINOR_VERSION_PATTERN.matcher(normalized);
-            if (!matcher.matches()) {
-                return 25;
-            }
-            int major;
-            int minor;
-            try {
-                major = Integer.parseInt(matcher.group(1));
-                minor = Integer.parseInt(matcher.group(2));
-            } catch (NumberFormatException ignored) {
-                return 25;
-            }
-            if (major > 26 || (major == 26 && minor >= 1)) {
-                return 25;
-            }
-            if (major == 1 && minor >= 20) {
-                int patch = 0;
-                String[] split = normalized.split("\\.");
-                if (split.length >= 3) {
-                    try {
-                        patch = Integer.parseInt(split[2].replaceAll("[^0-9].*$", ""));
-                    } catch (NumberFormatException ignored) {
-                        patch = 0;
+            // Newer than this NeoDash knows: Mojang publishes the Java version of every release.
+            return mojangJavaMajors.computeIfAbsent(normalized, v -> {
+                try {
+                    for (JsonElement el : fetchJsonObject("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json").getAsJsonArray("versions")) {
+                        JsonObject entry = el.getAsJsonObject();
+                        if (v.equals(entry.get("id").getAsString())) {
+                            return JavaNeed.maintained(fetchJsonObject(entry.get("url").getAsString())
+                                    .getAsJsonObject("javaVersion").get("majorVersion").getAsInt());
+                        }
                     }
+                } catch (RuntimeException ex) {
+                    logger.warning("Could not look up the Java version of Minecraft " + v + ": " + ex.getMessage());
+                    return null; // not remembered, the next call asks again
                 }
-                if (minor == 20 && patch >= 5) {
-                    return 21;
-                }
-                if (minor == 21) {
-                    return 21;
-                }
-            }
-            return 25;
+                return JavaNeed.major(v);
+            }) instanceof Integer major ? major : JavaNeed.major(normalized);
         }
 
         private String buildScreenSessionName(String serverName) {
@@ -7318,6 +7222,52 @@ public class AdminWebServer {
             Path target = modsDir.resolve(safeFileName(api.fileName()));
             downloadBinary(api.downloadUrl(), target, Map.of("Accept", "application/octet-stream"), null, api.sha512(), api.sha1());
             appendInstallLog(installLog, "Step 8: Installed Fabric API " + api.versionLabel() + " (required by FabricDash).");
+        }
+
+        /** Quilt imitates one Fabric loader version. A Fabric API that wants a newer one would stop the server from starting. */
+        private void requireQuiltRunsFabricApi(Path installDir, Path modsDir) throws IOException {
+            String offered = "";
+            Path loaders = installDir.resolve("libraries/org/quiltmc/quilt-loader");
+            if (Files.isDirectory(loaders)) {
+                try (var files = Files.walk(loaders, 3)) {
+                    for (Path jar : files.filter(p -> p.toString().endsWith(".jar")).toList()) offered = quiltFabricLoader(jar);
+                }
+            }
+            if (offered.isBlank()) return;
+            List<Path> apis;
+            try (var files = Files.list(modsDir)) {
+                apis = files.filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT).matches("fabric-api-.*\\.jar")).toList();
+            }
+            for (Path api : apis) {
+                JsonObject mod = jsonInJar(api, "fabric.mod.json");
+                JsonElement need = mod == null || !mod.has("depends") ? null : mod.getAsJsonObject("depends").get("fabricloader");
+                Matcher m = Pattern.compile(">=\\s*([0-9][0-9.]*)").matcher(need == null ? "" : need.toString());
+                if (m.find() && ManualUpdate.compare(m.group(1), offered) > 0) {
+                    Files.deleteIfExists(api);
+                    throw new IOException("Quilt does not support the Fabric API of this Minecraft version yet (it offers Fabric loader " + offered + ", needed is "
+                            + m.group(1) + "). The server runs without the web panel. Choose Fabric if you want the panel now.");
+                }
+            }
+        }
+
+        private static String quiltFabricLoader(Path jar) throws IOException {
+            JsonObject mod = jsonInJar(jar, "quilt.mod.json");
+            JsonObject loader = mod == null ? null : mod.getAsJsonObject("quilt_loader");
+            if (loader == null || !loader.has("provides")) return "";
+            for (JsonElement e : loader.getAsJsonArray("provides")) {
+                if (e.isJsonObject() && "fabricloader".equals(e.getAsJsonObject().get("id").getAsString())) return e.getAsJsonObject().get("version").getAsString();
+            }
+            return "";
+        }
+
+        private static JsonObject jsonInJar(Path jar, String entry) throws IOException {
+            try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(jar.toFile())) {
+                java.util.zip.ZipEntry e = zip.getEntry(entry);
+                if (e == null) return null;
+                try (InputStream in = zip.getInputStream(e)) {
+                    return JsonParser.parseString(new String(in.readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
+                }
+            }
         }
 
         /** Copies a matching jar from the local bridge library; false when the library has none. */
@@ -7492,8 +7442,25 @@ public class AdminWebServer {
         private void installBuildToolsServerJar(String type, String version, Path installDir, Path serverJar,
                 List<String> installLog, String resolvedJdkBinary) throws IOException {
             appendInstallLog(installLog, "Preparing BuildTools workspace...");
+            ensureGitInstalled();
             Path buildToolsDir = Files.createTempDirectory(installDir, "buildtools-");
-            ensureGitInstalled(installLog);
+            try {
+                buildWithBuildTools(type, version, buildToolsDir, serverJar, installLog, resolvedJdkBinary);
+            } finally {
+                deleteTree(buildToolsDir); // sources and Maven output, more than 1 GB
+            }
+        }
+
+        private void deleteTree(Path dir) {
+            try (var walk = Files.walk(dir)) {
+                walk.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            } catch (IOException | java.io.UncheckedIOException ex) {
+                logger.fine("Could not remove " + dir + ": " + ex.getMessage());
+            }
+        }
+
+        private void buildWithBuildTools(String type, String version, Path buildToolsDir, Path serverJar,
+                List<String> installLog, String resolvedJdkBinary) throws IOException {
 
             Path buildToolsJar = buildToolsDir.resolve("BuildTools.jar");
             String pinnedSha256 = pinnedBuildToolsSha256();
@@ -7501,7 +7468,13 @@ public class AdminWebServer {
                 throw new IOException("Spigot and Bukkit are compiled with BuildTools, which NeoDash only runs after you trusted a specific version. Use \"Trust BuildTools\" on the install page first.");
             }
             appendInstallLog(installLog, "Verifying BuildTools against the trusted SHA-256 " + pinnedSha256.substring(0, 12) + "…");
-            downloadBinary(BUILD_TOOLS_URL, buildToolsJar, Map.of("User-Agent", PAPER_USER_AGENT), pinnedSha256);
+            try {
+                downloadBinary(BUILD_TOOLS_URL, buildToolsJar, Map.of("User-Agent", PAPER_USER_AGENT), pinnedSha256);
+            } catch (IOException ex) {
+                if (!String.valueOf(ex.getMessage()).contains("SHA-256 verification")) throw ex;
+                if (databaseManager != null) databaseManager.setGlobalSetting("buildtools_sha256", ""); // the install page asks again
+                throw new IOException("SpigotMC published a new BuildTools since you trusted it. Click \"Check BuildTools\" on the install page, trust the new version and install again.", ex);
+            }
             appendInstallLog(installLog, "Running BuildTools (this can take several minutes)...");
             runBuildToolsWithLiveLogs(resolvedJdkBinary, buildToolsDir, version, type, installLog);
 
@@ -7611,13 +7584,11 @@ public class AdminWebServer {
             return javaBinary;
         }
 
-        private void ensureGitInstalled(List<String> installLog) {
+        private void ensureGitInstalled() throws IOException {
             try {
                 runCommand(List.of("git", "--version"), null, "git check failed");
             } catch (Exception ex) {
-                String warning = "BuildTools prerequisite warning: git is not installed on the host.";
-                logger.warning(warning);
-                appendInstallLog(installLog, warning);
+                throw new IOException("Spigot and Bukkit are built from source, which needs git. Install it (sudo apt install git) and try again.", ex);
             }
         }
 
@@ -8475,41 +8446,6 @@ public class AdminWebServer {
             }
         }
 
-        private DownloadSpec resolveOfficialQuiltServerSpec(String version) {
-            JsonElement root = fetchJsonElement(
-                    "https://meta.quiltmc.org/v3/versions/loader/" + encodeForQuery(version),
-                    Map.of("User-Agent", PAPER_USER_AGENT));
-            if (!root.isJsonArray()) {
-                throw new IllegalStateException("Version " + version + " not found on official API.");
-            }
-            JsonArray entries = root.getAsJsonArray();
-            if (entries.isEmpty() || !entries.get(0).isJsonObject()) {
-                throw new IllegalStateException("Version " + version + " not found on official API.");
-            }
-
-            JsonObject first = entries.get(0).getAsJsonObject();
-            String loaderVersion = extractQuiltVersion(first, "loader");
-            String installerVersion = extractQuiltVersion(first, "installer");
-
-            String url = "https://meta.quiltmc.org/v3/versions/loader/"
-                    + encodeForQuery(version)
-                    + "/" + encodeForQuery(loaderVersion)
-                    + "/" + encodeForQuery(installerVersion)
-                    + "/server/jar";
-            return new DownloadSpec(url, extractSha256(first), extractSha1(first));
-        }
-
-        private String extractQuiltVersion(JsonObject root, String key) {
-            if (!root.has(key) || !root.get(key).isJsonObject()) {
-                throw new IllegalStateException("Unable to resolve Quilt " + key + " version from official API.");
-            }
-            JsonObject node = root.getAsJsonObject(key);
-            if (!node.has("version") || node.get("version").isJsonNull()) {
-                throw new IllegalStateException("Unable to resolve Quilt " + key + " version from official API.");
-            }
-            return node.get("version").getAsString();
-        }
-
         /** Returns true if the path exists, is larger than 10 KB, and starts with the PK ZIP magic bytes. */
         private boolean isValidJarFile(Path path) {
             try {
@@ -8531,7 +8467,7 @@ public class AdminWebServer {
         }
 
         private DownloadSpec resolveOfficialVanillaServerSpec(String version) {
-            JsonObject manifest = fetchJsonObject("https://launchermeta.mojang.com/mc/game/version_manifest.json");
+            JsonObject manifest = fetchJsonObject("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json");
             if (!manifest.has("versions") || !manifest.get("versions").isJsonArray()) {
                 throw new IllegalStateException("Version " + version + " not found on official API.");
             }
@@ -13693,6 +13629,18 @@ public class AdminWebServer {
             if ("POST".equalsIgnoreCase(method)) {
                 Map<String, String> params = parseFormData(
                         new String(readRequestBodyStrict(exchange, 1024L * 1024L), StandardCharsets.UTF_8));
+
+                if (params.containsKey("page_setup")) {
+                    String profile = trimToEmpty(params.get("setup_profile"));
+                    if (!Set.of("minimal", "normal", "full").contains(profile)) {
+                        renderSettings(exchange, "Error: Choose one of the page selections first.");
+                        return;
+                    }
+                    FeatureFlags.applySetupPreset(profile);
+                    WebActionLogger.log("PAGE_SETUP", "profile=" + profile + " by " + getSessionUser(exchange));
+                    renderSettings(exchange, "The pages were set up again.");
+                    return;
+                }
 
                 if (params.containsKey("feature_settings")) {
                     Map<String, Boolean> values = new LinkedHashMap<>();

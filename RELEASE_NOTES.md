@@ -1,5 +1,19 @@
 # NeoDash Release Notes
 
+## 3.1.0 - 2026-12-26
+
+NeoDash 3.1 installs servers up to Minecraft 26.4.1 and picks the right Java by itself.
+
+- Installer: Paper, Purpur, Fabric, Quilt, NeoForge, Vanilla, Spigot and CraftBukkit up to 26.4.1. Each type was installed and started for real before this release.
+- Java: NeoDash now chooses the version Minecraft needs and installs it. Servers up to 1.20.4 used to get the wrong one.
+- The install page marks Minecraft versions that only have beta builds and preselects the newest stable one. It also says when a version is too old for the web panel (Minecraft 1.21 or newer).
+- Docker: the image contains the programs the installer needs, and servers start as the restricted user. Tested in a copy of the image environment, not yet with Docker itself.
+- Choose the visible pages (Light, Normal, Full) again at any time under Settings, Features.
+- Linux installer `install.sh` rewritten, with a checksum test for the download.
+- Interface texts translated in all 14 languages.
+- Security: updated libraries with known vulnerabilities, stricter single sign-on, login limiter.
+- Quilt on Minecraft 26.4.x is installed without the web panel until Quilt can load the needed Fabric API.
+
 ## 3.0.0 - 2026-10-25
 
 - Fleet warnings: a problem plugin on one server triggers a check of all other servers that run it (page Fleet warnings, MCP tool `fleet_warnings`).

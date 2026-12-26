@@ -48,7 +48,8 @@ public final class FeatureRegistry {
             dash.fleet.FleetWatchModule::new,
             dash.qol.ConsoleToolsModule::new,
             dash.qol.PlayerBulkModule::new,
-            dash.qol.AnnouncementsModule::new
+            dash.qol.AnnouncementsModule::new,
+            dash.ui.UiPrefsModule::new
     );
     // ====================================================================================================
 

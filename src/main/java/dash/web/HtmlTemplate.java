@@ -296,9 +296,9 @@ public class HtmlTemplate {
             html.append("<div style=\"height:16px;flex:none\"></div>");
         }
         for (String[] item : nav) {
-            if (!"1".equals(item[5])) continue;
+            boolean inRail = "1".equals(item[5]);
             boolean active = navActive(item[2], currentPath);
-            html.append("<a href=\"").append(item[2]).append("\" data-m3-nav=\"").append(item[2]).append("\" class=\"m3b m3-rail-item")
+            html.append("<a href=\"").append(item[2]).append("\" data-m3-nav=\"").append(item[2]).append("\"").append(inRail ? "" : " data-m3-rail-extra").append(" class=\"m3b m3-rail-item")
                     .append(active ? " is-active" : "").append("\" title=\"").append(item[1]).append("\"")
                     .append(active ? " aria-current=\"page\"" : "").append("><span class=\"m3-ind\"><span class=\"material-symbols-rounded\">")
                     .append(item[0]).append("</span></span><span class=\"m3-lbl\">").append(item.length > 6 ? item[6] : item[1]).append("</span></a>");
@@ -337,7 +337,7 @@ public class HtmlTemplate {
                 items.append("</a>");
             }
             if (items.length() == 0) continue;
-            html.append("<div style=\"display:flex;flex-direction:column;gap:2px;margin-bottom:8px;flex:none\"><div style=\"padding:12px 16px 6px;font-size:12px;line-height:16px;font-weight:600;letter-spacing:.6px;color:var(--onv);text-transform:uppercase\">")
+            html.append("<div data-m3-group=\"").append(M3.esc(group)).append("\" style=\"display:flex;flex-direction:column;gap:2px;margin-bottom:8px;flex:none\"><div data-m3-group-head style=\"padding:12px 16px 6px;font-size:12px;line-height:16px;font-weight:600;letter-spacing:.6px;color:var(--onv);text-transform:uppercase\">")
                     .append(group).append("</div>").append(items).append("</div>");
         }
         html.append("<form action=\"/action\" method=\"post\" data-m3-full style=\"margin-top:auto;flex:none;display:flex;flex-direction:column;margin-bottom:0\"><input type=\"hidden\" name=\"action\" value=\"logout\"><button type=\"submit\" style=\"height:48px;border-radius:24px;border:0;background:transparent;color:var(--onv);display:flex;align-items:center;gap:12px;padding:0 16px;cursor:pointer;font-size:14px;font-weight:500;flex:none\" style-hover=\"background:var(--ec);color:var(--oec)\"><span class=\"material-symbols-rounded\">logout</span>Logout</button></form>");
@@ -610,7 +610,20 @@ public class HtmlTemplate {
 
     // ------------------------------------------------------------------ document
 
-    private static final String THEME_BOOT_JS = "<script>(function(){var d=document.documentElement,t,a,n,p,o;try{t=localStorage.getItem('dash.m3.theme');a=localStorage.getItem('dash.m3.accent');n=localStorage.getItem('dash.m3.nav');if(sessionStorage.getItem('dash.m3.booted'))d.classList.add('m3-booted');p=location.pathname||'/';if(p.length>1&&p.charAt(p.length-1)==='/')p=p.slice(0,-1);o=(JSON.parse(localStorage.getItem('dash.m3.pagetheme')||'{}')||{})[p];if(o==='light'||o==='dark')t=o;}catch(e){}d.setAttribute('data-theme',t==='light'?'light':'dark');d.setAttribute('data-accent',a==='violet'||a==='green'?a:'cyan');if(n==='expanded'&&(window.innerWidth||1200)>760)d.classList.add('m3-nav-open');})();</script>\n";
+    private static final String THEME_BOOT_JS = "<script>(function(){var d=document.documentElement,t,a,n,p,o,u,c,s;try{t=localStorage.getItem('dash.m3.theme');u=(d.getAttribute('data-m3-u')||'').toLowerCase();a=u?localStorage.getItem('dash.m3.accent:'+u):null;if(!a)a=d.getAttribute('data-m3-accent-default')||'';n=localStorage.getItem('dash.m3.nav');if(sessionStorage.getItem('dash.m3.booted'))d.classList.add('m3-booted');p=location.pathname||'/';if(p.length>1&&p.charAt(p.length-1)==='/')p=p.slice(0,-1);o=(JSON.parse(localStorage.getItem('dash.m3.pagetheme')||'{}')||{})[p];if(o==='light'||o==='dark')t=o;if(/^#[0-9a-f]{6}$/.test(a)){c=localStorage.getItem('dash.m3.accentcss')||'';if(c.indexOf('/*'+a+'*/')===0){s=document.createElement('style');s.id='m3-accent-css';s.textContent=c;document.head.appendChild(s);}}}catch(e){}d.setAttribute('data-theme',t==='light'?'light':'dark');d.setAttribute('data-accent',a==='violet'||a==='green'?a:/^#[0-9a-f]{6}$/.test(a||'')?'custom':'cyan');if(n==='expanded'&&(window.innerWidth||1200)>760)d.classList.add('m3-nav-open');})();</script>\n";
+
+    /** Who the per-user accent/navigation preferences belong to, and the main admin's default accent (read by THEME_BOOT_JS). */
+    private static String uiPrefsAttributes() {
+        String user = "";
+        try {
+            user = currentUiUser();
+        } catch (RuntimeException ignored) {
+            // no user context
+        }
+        String accent = dash.ui.UiPrefsModule.defaultAccent();
+        return (user == null || user.isBlank() ? "" : " data-m3-u=\"" + M3.esc(user) + "\"")
+                + (accent.isEmpty() ? "" : " data-m3-accent-default=\"" + M3.esc(accent) + "\"");
+    }
 
     public static String head(String title) {
         return head(title, "page");
@@ -620,7 +633,7 @@ public class HtmlTemplate {
         String lang = UI_LANGUAGE.get();
         if (lang == null || lang.isBlank()) lang = I18n.DEFAULT_LANGUAGE;
         return "<!DOCTYPE html>\n"
-                + "<html lang=\"" + lang + "\" data-theme=\"dark\" data-accent=\"cyan\" data-m3-route=\"" + M3.esc(route) + "\"><head>\n"
+                + "<html lang=\"" + lang + "\" data-theme=\"dark\" data-accent=\"cyan\" data-m3-route=\"" + M3.esc(route) + "\"" + uiPrefsAttributes() + "><head>\n"
                 + "<meta charset=\"utf-8\"/>\n"
                 + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/>\n"
                 + "<meta name=\"color-scheme\" content=\"dark light\"/>\n"

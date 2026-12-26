@@ -41,19 +41,24 @@ public class SetupPage {
                 + AuthUi.field("Main admin password", "<input type=\"password\" name=\"admin_password\" required minlength=\"12\" maxlength=\"256\" autocomplete=\"new-password\" placeholder=\"At least 12 characters\">")
                 + AuthUi.field("Confirm password", "<input type=\"password\" name=\"admin_password_confirm\" required minlength=\"12\" maxlength=\"256\" autocomplete=\"new-password\">")
                 + "<div style=\"font-size:12px;color:var(--onv);margin-top:-8px\">12-256 characters. Invalid details never consume the setup token.</div>"
-                + "<fieldset style=\"border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:8px\"><legend style=\"font-size:12px;font-weight:600;color:var(--onv);margin-bottom:8px\">Feature profile</legend>"
-                + profile("minimal", "Light", "Fleet overview, server control, console, files, updates and essential settings.", false)
-                + profile("normal", "Normal", "Light pages plus tickets, notifications, graphs, groups, users and audit.", true)
-                + profile("full", "Full functionality", "Every advanced fleet and administration workspace.", false)
-                + "</fieldset>"
+                + profileOptions("normal")
                 + primary("Create admin and continue", "arrow_forward")
                 + "</form>";
+    }
+
+    /** The three page selections; {@code current} is preselected (first setup and "Set up the pages again" in the settings). */
+    static String profileOptions(String current) {
+        return "<fieldset style=\"border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:8px\"><legend style=\"font-size:12px;font-weight:600;color:var(--onv);margin-bottom:8px\">Feature profile</legend>"
+                + profile("minimal", "Light", "Fleet overview, server control, console, files, updates and essential settings.", "minimal".equals(current))
+                + profile("normal", "Normal", "Light pages plus tickets, notifications, graphs, groups, users and audit.", "normal".equals(current))
+                + profile("full", "Full functionality", "Every advanced fleet and administration workspace.", "full".equals(current))
+                + "</fieldset>";
     }
 
     private static String profile(String value, String title, String description, boolean selected) {
         return "<label style=\"display:flex;gap:12px;align-items:flex-start;padding:12px 16px;border-radius:20px;background:var(--scl);cursor:pointer\" style-hover=\"background:var(--scn)\">"
                 + "<input type=\"radio\" name=\"setup_profile\" value=\"" + value + "\"" + (selected ? " checked" : "") + " style=\"width:20px;height:20px;margin-top:2px;accent-color:var(--p)\">"
-                + "<span><b>" + title + "</b>" + (selected ? " <span style=\"font-size:11px;font-weight:600;padding:2px 8px;border-radius:8px;background:var(--pc);color:var(--opc)\">Recommended</span>" : "")
+                + "<span><b>" + title + "</b>" + ("normal".equals(value) ? " <span style=\"font-size:11px;font-weight:600;padding:2px 8px;border-radius:8px;background:var(--pc);color:var(--opc)\">Recommended</span>" : "")
                 + "<span style=\"display:block;font-size:12px;color:var(--onv);margin-top:2px\">" + description + "</span></span></label>";
     }
 
