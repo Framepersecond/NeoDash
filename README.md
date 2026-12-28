@@ -4,7 +4,7 @@
 
 NeoDash manages multiple Minecraft servers from one self-hosted interface. It combines lifecycle control, provisioning, users and roles, backups, offline recovery, Guardian, plugin/mod handoff and a fleet-aware Intelligence Center.
 
-[![Version](https://img.shields.io/badge/version-3.1.0-22d3ee)](#release-status)
+[![Version](https://img.shields.io/badge/version-3.1.1-22d3ee)](#release-status)
 [![Java](https://img.shields.io/badge/Java-21%2B-f97316)](#requirements)
 [![Linux](https://img.shields.io/badge/Linux-native-22c55e)](#installation)
 [![systemd](https://img.shields.io/badge/systemd-supported-22c55e)](#installation)
@@ -89,7 +89,7 @@ java \
   -Dneodash.port=8080 \
   -Dneodash.serverDir=/home/user/servers \
   -Dneodash.dataDir=/home/user/NeoDash/data \
-  -jar NeoDash-3.1.0.jar
+  -jar NeoDash-3.1.1.jar
 ```
 
 ### Docker
@@ -136,7 +136,7 @@ Use NeoDash behind TLS or a trusted reverse proxy and expose it only to staff ne
 
 ## Release Status
 
-Current release: **NeoDash 3.1.0**
+Current release: **NeoDash 3.1.1**
 
 See [RELEASE_NOTES.md](./RELEASE_NOTES.md) and the [releases](https://github.com/Framepersecond/NeoDash/releases).
 

@@ -142,7 +142,7 @@ public class AdminWebServer {
             .toAbsolutePath()
             .normalize();
     private static final ThreadLocal<String> REQUEST_URI_CONTEXT = new ThreadLocal<>();
-    private static final int LOCAL_RESTART_MAX_POLLS = 20;
+    private static final int LOCAL_RESTART_MAX_POLLS = 240;
     private static final long FRESH_CRASH_WINDOW_MS = Duration.ofDays(14).toMillis();
     private static final long MAX_MAINTENANCE_BACKUP_ENTRY_BYTES = 8L * 1024L * 1024L * 1024L;
     private static final long MAX_MAINTENANCE_BACKUP_TOTAL_BYTES = 64L * 1024L * 1024L * 1024L;
@@ -309,6 +309,7 @@ public class AdminWebServer {
         dash.web.UptimeStrip.Holder.install(fleetUptime);
         scheduler.scheduleAtFixedRate(this::recordFleetHistory, 15L, 30L, java.util.concurrent.TimeUnit.SECONDS);
         scheduler.scheduleWithFixedDelay(this::watchdogTick, 20L, 15L, java.util.concurrent.TimeUnit.SECONDS);
+        scheduler.scheduleWithFixedDelay(this::restartRequestTick, 5L, 2L, java.util.concurrent.TimeUnit.SECONDS);
         logger.info("NeoDash admin web server started on port " + port);
     }
 
@@ -1569,6 +1570,9 @@ public class AdminWebServer {
         if (!isInsideServerRoot(dir)) {
             return "Only the Main-Admin can use folders outside the server root.";
         }
+        if (overlapsRegisteredServer(dir)) {
+            return "This folder already belongs to a server. Only the Main-Admin can add it again.";
+        }
         if (startCommand != null && !startCommand.matches("[A-Za-z0-9_./:=@+, -]{1,500}")) {
             return "Only the Main-Admin can use shell syntax in start commands.";
         }
@@ -1577,6 +1581,32 @@ public class AdminWebServer {
             return launchProblem;
         }
         return null;
+    }
+
+    /** A second entry for the folder of another server would hand its files, console and start command to whoever adds it. */
+    private boolean overlapsRegisteredServer(Path dir) {
+        if (databaseManager == null) {
+            return false;
+        }
+        Path wanted = realOrNormalized(dir);
+        for (DatabaseManager.ServerRecord server : databaseManager.listServers()) {
+            if (trimToEmpty(server.pathToDir()).isEmpty()) {
+                continue;
+            }
+            Path known = realOrNormalized(resolveHostPath(server.pathToDir()));
+            if (wanted.startsWith(known) || known.startsWith(wanted)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Path realOrNormalized(Path path) {
+        try {
+            return path.toRealPath();
+        } catch (IOException ex) {
+            return path.toAbsolutePath().normalize();
+        }
     }
 
     private static final java.util.regex.Pattern START_SCRIPT = java.util.regex.Pattern.compile("(\\./)?[A-Za-z0-9_-]{1,64}\\.sh");
@@ -2720,7 +2750,7 @@ public class AdminWebServer {
                     e.printStackTrace();
                     try {
                         String errorHtml = "<h1>Dashboard Render Error</h1><pre>"
-                                + String.valueOf(e.getMessage()) + "</pre>";
+                                + escapeHtml(String.valueOf(e.getMessage())) + "</pre>";
                         sendResponseWithStatus(exchange, 500, errorHtml);
                     } catch (IOException ignored) {
                         // Response stream already closed — nothing more we can do
@@ -3749,6 +3779,22 @@ public class AdminWebServer {
             }
             if (bridgeSecret == null || bridgeSecret.isBlank()) {
                 bridgeSecret = detectedBridge.flatMap(BridgeConfigAutoDetection::bridgeSecret).orElse(bridgeSecret);
+            }
+
+            if (!canEditRuntime) {
+                // NeoDash sends the bridge secret and signed logins to this address: only the Main-Admin may move it.
+                String currentIp = trimToEmpty(current.ipAddress()).isBlank() ? "127.0.0.1" : trimToEmpty(current.ipAddress());
+                int currentDashPort = current.dashPort() == null || current.dashPort() <= 0 ? 8080 : current.dashPort();
+                int currentBridgePort = current.bridgeApiPort() == null ? 0 : current.bridgeApiPort();
+                if (dashPortRaw.isBlank()) dashPort = currentDashPort;
+                if (bridgeApiPortRaw.isBlank()) bridgeApiPort = currentBridgePort;
+                if (!ipAddress.equals(currentIp) || sslEnabled != current.sslEnabled() || dashPort != currentDashPort
+                        || bridgeApiPort != currentBridgePort
+                        || !trimToEmpty(publicUrl).equals(trimToEmpty(normalizePublicPanelUrl(current.publicUrl(), current.sslEnabled())))) {
+                    sendResponseWithStatus(exchange, 403,
+                            Nd.errorPage("Forbidden. Only the Main-Admin may change the address, panel port, bridge port, or public URL."));
+                    return;
+                }
             }
 
             databaseManager.updateServer(serverId, name, pathToDir, runnerType, startCommand, port, dashPort,
@@ -6448,6 +6494,10 @@ public class AdminWebServer {
                     case "/fleet-ops/upgrade-undo" -> runFleetJob(serverId, "Undo upgrade", ip, log -> restoreUpgradeBackup(ctx, log, ip));
                     case "/fleet-ops/java" -> {
                         String javaChoice = q.getOrDefault("java", "auto");
+                        if (!javaChoice.isBlank() && !javaChoice.trim().matches("(?i)auto|17|21|25") && !auth.isMainAdmin(getSessionUser(exchange))) {
+                            sendJsonResponse(exchange, 403, "{\"success\":false,\"error\":\"Only the Main-Admin can use a custom Java path.\"}");
+                            return;
+                        }
                         runFleetJob(serverId, "Switch Java", ip, log -> applyServerJava(ctx, javaChoice, log));
                     }
                     case "/fleet-ops/watchdog" -> {
@@ -6614,7 +6664,7 @@ public class AdminWebServer {
         static final String BUILD_TOOLS_URL = "https://hub.spigotmc.org/jenkins/job/BuildTools/lastSuccessfulBuild/artifact/target/BuildTools.jar";
         private static final String NEOFORGE_MAVEN_BASE = "https://maven.neoforged.net/releases/net/neoforged/neoforge";
         private static final String NEOFORGE_LEGACY_MAVEN_BASE = "https://maven.neoforged.net/releases/net/neoforged/forge";
-        private static final String PAPER_USER_AGENT = "NeoDash/3.1.0";
+        private static final String PAPER_USER_AGENT = "NeoDash/3.1.1";
         private static final String GITHUB_INSTALLER_USER_AGENT = "NeoDash-Installer";
         private static final Pattern MAJOR_MINOR_VERSION_PATTERN = Pattern.compile("^(\\d+)\\.(\\d+).*");
         private static final Pattern MAVEN_METADATA_VERSION_PATTERN =
@@ -9165,6 +9215,9 @@ public class AdminWebServer {
                 invalidateSessionsFor(username);
                 twoFactor.forgetUser(username);
                 deviceTracker.forgetUser(username);
+                if (apiKeyStore != null) {
+                    apiKeyStore.revokeOwnedBy(username);
+                }
                 WebActionLogger.log("USER_DELETE", "username=" + username + " by " + getSessionUser(exchange)
                         + " ip=" + getClientIp(exchange));
                 redirect(exchange, "/users?message=" + encodeForQuery("User deleted."));
@@ -13197,7 +13250,7 @@ public class AdminWebServer {
                 if (seen.size() > MAX_MAINTENANCE_BACKUP_ENTRIES) {
                     throw new IOException("Backup contains too many files.");
                 }
-                Path destination = PathSecurity.resolveContained(normalizedRoot, name);
+                Path destination = resolveSafePath(normalizedRoot, name);
                 if (destination == null || isProtectedLockFile(destination)) {
                     continue;
                 }
@@ -13869,6 +13922,9 @@ public class AdminWebServer {
                 redirect(exchange, "/notifications?message=" + encodeForQuery(result));
                 return;
             }
+            if (!mainAdminForCloud(exchange)) {
+                return;
+            }
             String saveError = NotificationSettingsPage.save(databaseManager, params);
             if (!saveError.isBlank()) {
                 redirect(exchange, "/notifications?message=" + encodeForQuery(saveError));
@@ -13886,6 +13942,15 @@ public class AdminWebServer {
         }
     }
 
+    /** Backups of every server go to this one account, so only the Main-Admin chooses it. */
+    private boolean mainAdminForCloud(HttpExchange exchange) throws IOException {
+        if (auth != null && auth.isMainAdmin(getSessionUser(exchange))) {
+            return true;
+        }
+        redirect(exchange, "/notifications?message=" + encodeForQuery("Only the Main-Admin can change the cloud backup connection."));
+        return false;
+    }
+
     private final class GoogleDriveConnectHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
@@ -13894,6 +13959,9 @@ public class AdminWebServer {
                 return;
             }
             if (!ensureWebPermission(exchange, "dash.web.settings.write", false)) {
+                return;
+            }
+            if (!mainAdminForCloud(exchange)) {
                 return;
             }
             String clientId = cloudSetting("cloud-backups.gdrive.client_id", "");
@@ -13995,6 +14063,9 @@ public class AdminWebServer {
                 return;
             }
             if (!ensureWebPermission(exchange, "dash.web.settings.write", false)) {
+                return;
+            }
+            if (!mainAdminForCloud(exchange)) {
                 return;
             }
             for (String key : List.of(
@@ -15214,7 +15285,10 @@ public class AdminWebServer {
                     }
                     long finalServerId = serverId;
                     actionExecutor.submit(
-                            () -> runRunnerAction(finalServerId, ServerProcessRunner::kill, "KILL", "kill issued", clientIp));
+                            () -> {
+                                pendingRestarts.remove(finalServerId);
+                                runRunnerAction(finalServerId, ServerProcessRunner::kill, "KILL", "kill issued", clientIp);
+                            });
                 }
                 case "file_delete" -> {
                     if (!ensureServerCapability(exchange, serverId, false, false, true, false)) {
@@ -16306,6 +16380,7 @@ public class AdminWebServer {
         String trimmedCommand = command == null ? "" : command.trim();
         if ("stop".equalsIgnoreCase(trimmedCommand) || "restart".equalsIgnoreCase(trimmedCommand) || "minecraft:stop".equalsIgnoreCase(trimmedCommand)) {
             watchdogExpectStop(serverId, 180_000L);
+            pendingRestarts.remove(serverId); // a restart registers itself again below
         }
         if (trimmedCommand.isBlank()) {
             appendConsoleLine(serverId, "[NeoDash] Empty command ignored.");
@@ -16330,7 +16405,7 @@ public class AdminWebServer {
                             "STOP", "restart stop phase via local screen", clientIp);
                     appendConsoleLine(serverId,
                             "[NeoDash] Restart requested: sent via local screen: " + localStopCommand(serverId));
-                    scheduleLocalRestartStart(serverId, clientIp, LOCAL_RESTART_MAX_POLLS);
+                    scheduleLocalRestartStart(serverId, clientIp);
                 } else {
                     runRunnerAction(serverId, runner -> runner.sendCommand(localStopCommand(serverId)),
                             logAction, detail, clientIp);
@@ -16347,7 +16422,7 @@ public class AdminWebServer {
                             + pid.get() + ".");
                     terminateProcess(pid.get(), serverId, clientIp);
                     if (restartCommand) {
-                        scheduleLocalRestartStart(serverId, clientIp, LOCAL_RESTART_MAX_POLLS);
+                        scheduleLocalRestartStart(serverId, clientIp);
                     }
                     return;
                 }
@@ -16367,7 +16442,7 @@ public class AdminWebServer {
                         WebActionLogger.log(logAction,
                                 "serverId=" + serverId + " " + detail + " via bridge from " + clientIp);
                         if (restartCommand) {
-                            scheduleLocalRestartStart(serverId, clientIp, LOCAL_RESTART_MAX_POLLS);
+                            scheduleLocalRestartStart(serverId, clientIp);
                         } else if (stopCommand) {
                             scheduleStopVerificationFallback(serverId, server, clientIp);
                         }
@@ -16468,35 +16543,90 @@ public class AdminWebServer {
         }
     }
 
-    private void scheduleLocalRestartStart(long serverId, String clientIp, int pollsRemaining) {
+    /** The one pending restart of each server: a newer request replaces it, a stop or kill cancels it. */
+    private final Map<Long, Object> pendingRestarts = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private void scheduleLocalRestartStart(long serverId, String clientIp) {
+        // An intended stop for the whole wait, so the watchdog does not step in; the start itself ends this window.
+        watchdogExpectStop(serverId, (LOCAL_RESTART_MAX_POLLS + 60) * 1000L);
+        Object token = new Object();
+        pendingRestarts.put(serverId, token);
+        pollLocalRestartStart(serverId, clientIp, System.currentTimeMillis(), 0, token);
+    }
+
+    /**
+     * Starts the server once the old process is gone. Saving big worlds takes a while: after a minute stop is sent again, after
+     * two and a half the process is asked to end (it saves on SIGTERM).
+     */
+    private void pollLocalRestartStart(long serverId, String clientIp, long requestedAt, int polls, Object token) {
         if (scheduler == null) {
             runRunnerAction(serverId, ServerProcessRunner::start, "START", "restart start phase", clientIp);
             return;
         }
         scheduler.schedule(() -> {
             try {
-                if (databaseManager == null) {
-                    return;
+                if (databaseManager == null || pendingRestarts.get(serverId) != token) {
+                    return; // stopped by hand, or a newer restart took over
+                }
+                if (watch(serverId).startedAt > requestedAt) {
+                    pendingRestarts.remove(serverId, token);
+                    return; // started by someone else in the meantime
                 }
                 Optional<DatabaseManager.ServerRecord> currentOpt = databaseManager.getServerById(serverId);
                 if (currentOpt.isEmpty()) {
                     return;
                 }
                 DatabaseManager.ServerRecord current = currentOpt.get();
-                if (isLocalServerProcessRunning(current) || findServerPidByDirectory(current).isPresent()) {
-                    if (pollsRemaining > 0) {
-                        scheduleLocalRestartStart(serverId, clientIp, pollsRemaining - 1);
-                    } else {
-                        appendConsoleLine(serverId,
-                                "[NeoDash] Restart start phase timed out while waiting for process shutdown.");
+                if (!isServerProcessAlive(current)) {
+                    if (pendingRestarts.remove(serverId, token)) {
+                        runRunnerAction(serverId, ServerProcessRunner::start, "START", "restart start phase", clientIp);
                     }
                     return;
                 }
-                runRunnerAction(serverId, ServerProcessRunner::start, "START", "restart start phase", clientIp);
+                if (polls >= LOCAL_RESTART_MAX_POLLS) {
+                    appendConsoleLine(serverId, "[NeoDash] Restart start phase timed out while waiting for process shutdown.");
+                    return;
+                }
+                if (polls == 60 && isLocalServerProcessRunning(current)) {
+                    appendConsoleLine(serverId, "[NeoDash] The server is still running; sending stop again.");
+                    resolveServerContext(serverId).ifPresent(ctx -> {
+                        try {
+                            ctx.runner().sendCommand(localStopCommand(serverId));
+                        } catch (IOException ex) {
+                            appendConsoleLine(serverId, "[NeoDash] Stop could not be sent: " + ex.getMessage());
+                        }
+                    });
+                } else if (polls == 150) {
+                    findServerPidByDirectory(current).ifPresent(pid -> {
+                        appendConsoleLine(serverId, "[NeoDash] The server ignores stop; asking the process to shut down (it saves the world first).");
+                        terminateProcess(pid, serverId, clientIp);
+                    });
+                }
+                pollLocalRestartStart(serverId, clientIp, requestedAt, polls + 1, token);
             } catch (Exception ex) {
                 appendConsoleLine(serverId, "[NeoDash] Restart start phase failed: " + ex.getMessage());
             }
         }, 1, TimeUnit.SECONDS);
+    }
+
+    /** Dash and the mods ask for a restart with a file in the server folder and then stop the server; NeoDash starts it again. */
+    private void restartRequestTick() {
+        if (databaseManager == null) return;
+        for (DatabaseManager.ServerRecord server : databaseManager.listServers()) {
+            try {
+                if (!"SCREEN".equalsIgnoreCase(trimToEmpty(server.runnerType())) || trimToEmpty(server.pathToDir()).isEmpty()) continue;
+                Path request = resolveHostPath(server.pathToDir()).resolve(ScreenRunner.RESTART_FILE);
+                if (!Files.isRegularFile(request, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                boolean fresh = System.currentTimeMillis() - Files.getLastModifiedTime(request).toMillis() < 600_000L;
+                Files.delete(request); // first: a file that cannot be removed must not start the server again and again
+                if (!fresh) continue;
+                appendConsoleLine(server.id(), "[NeoDash] The server asked for a restart; it is started again as soon as it has stopped.");
+                WebActionLogger.log("RESTART", "serverId=" + server.id() + " requested by the server panel");
+                scheduleLocalRestartStart(server.id(), "server panel");
+            } catch (Exception ex) {
+                logger.warning("Restart request of server " + server.id() + " failed: " + ex.getMessage());
+            }
+        }
     }
 
     private void terminateProcess(long pid, long serverId, String clientIp) {
@@ -16622,7 +16752,7 @@ public class AdminWebServer {
                 return;
             }
             Path target = parent.resolve(sanitized).normalize();
-            if (!target.startsWith(contextOpt.get().rootPath())) {
+            if (!target.startsWith(contextOpt.get().rootPath()) || isProtectedLockFile(target)) {
                 return;
             }
             Files.move(source, target);
@@ -16663,7 +16793,11 @@ public class AdminWebServer {
             return false;
         }
         String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
+        if (Files.isDirectory(path) && dash.security.PanelFileGuard.containsPanelData(NeoDash.getDataRoot(), path)) {
+            return true; // moving or deleting this folder would take NeoDash's own data with it
+        }
         return "session.lock".equals(name)
+                || ScreenRunner.RESTART_FILE.equals(name) // writing it restarts the server, which needs its own right
                 || name.endsWith(".lock")
                 || name.endsWith(".lck")
                 || name.endsWith(".pid");
@@ -17779,13 +17913,16 @@ public class AdminWebServer {
         }
         String grantRole = ssoRoleFor(username);
         String grant = hmacSha256(ssoUser + ":" + timestamp + ":" + grantRole, secretForHmac);
+        // Dash only saves the two addresses for the whole panel when they are signed too.
+        String ret = hmacSha256(ssoUser + ":" + timestamp + ":ret:" + masterUrl + "\n" + restartUrl, secretForHmac);
         String finalUrl = targetUrl
                 + "?user=" + encodedUser
                 + "&timestamp=" + timestamp
                 + "&signature=" + encodedSignature
                 + (grant == null || grant.isBlank() ? "" : "&role=" + encodeForQuery(grantRole) + "&grant=" + encodeForQuery(grant))
                 + "&master_url=" + encodeForQuery(masterUrl)
-                + "&restart_url=" + encodeForQuery(restartUrl);
+                + "&restart_url=" + encodeForQuery(restartUrl)
+                + (ret == null || ret.isBlank() ? "" : "&ret=" + encodeForQuery(ret));
         return finalUrl;
     }
 

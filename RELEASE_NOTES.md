@@ -1,5 +1,27 @@
 # NeoDash Release Notes
 
+## 3.1.1 - 2026-12-28
+
+Back up your NeoDash folder before updating.
+
+### Fixed
+
+- **Restarts from the server panel:** when Dash, ForgeDash or FabricDash 5.2.4 asks for a restart, NeoDash starts the server again as soon as it has stopped. Start each server once from NeoDash after this update, so that it knows about it.
+- A restart waits longer for big worlds to be saved. If the server ignores the stop, NeoDash repeats it and then asks the process to end. Stopping a server by hand cancels a restart that is still waiting.
+- A server is no longer mixed up with another one whose folder name starts the same way, for example `survival` and `survival2`.
+- The source code on GitHub was missing seven files and did not compile. They are included now.
+
+### Security
+
+Please update if other people have access to your NeoDash. All of these needed a signed-in account.
+
+- Only the Main-Admin can change a server's address, panel port, bridge port and public URL. NeoDash sends the bridge secret and signed logins there.
+- Only the Main-Admin can add a folder that already belongs to a server.
+- Only the Main-Admin can change the Google Drive connection for backups, or use a custom Java path.
+- Folders that contain NeoDash's own data cannot be renamed, deleted or overwritten by a restored backup.
+- API tokens end when their user is deleted.
+- The addresses in sign-on links to server panels are signed.
+
 ## 3.1.0 - 2026-12-26
 
 NeoDash 3.1 installs servers up to Minecraft 26.4.1 and picks the right Java by itself.

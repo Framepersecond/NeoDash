@@ -47,6 +47,16 @@ public final class PanelFileGuard {
         return false;
     }
 
+    /** True when {@code folder} is the panel's data folder or one of its parents. */
+    public static boolean containsPanelData(Path dataRoot, Path folder) {
+        if (dataRoot == null || folder == null) {
+            return false;
+        }
+        Path data = real(dataRoot);
+        Path target = real(folder);
+        return data == null || target == null || data.startsWith(target);
+    }
+
     private static boolean reservedName(Path fileName) {
         if (fileName == null) {
             return false;

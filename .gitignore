@@ -8,5 +8,5 @@ target/
 .env
 setup.token
 setup.completed
-data/
+/data/
 servers/

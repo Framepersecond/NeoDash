@@ -10,6 +10,10 @@ import java.util.concurrent.TimeUnit;
 
 public class ScreenRunner implements ServerProcessRunner {
 
+    /** Dash and the mods write this file in the server folder to ask for a restart; its path is passed to them in {@link #RESTART_ENV}. */
+    public static final String RESTART_FILE = ".neodash-restart";
+    public static final String RESTART_ENV = "NEODASH_RESTART_FILE";
+
     private final String serverId;
     private final String startScript;
     private final Path workingDirectory;
@@ -37,6 +41,7 @@ public class ScreenRunner implements ServerProcessRunner {
         Path startupLog = logDir.resolve("neodash-screen.log");
         Files.writeString(startupLog, "", StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
                 StandardOpenOption.WRITE);
+        Files.deleteIfExists(workingDirectory.resolve(RESTART_FILE)); // a request from before this start is settled by it
         run("screen", "-L", "-Logfile", startupLog.toString(),
                 "-dmS", serverId, "bash", "-lc", resolveLaunchCommand());
         try {
@@ -116,10 +121,11 @@ public class ScreenRunner implements ServerProcessRunner {
     }
 
     private void run(String... command) throws IOException {
-        Process process = new ProcessBuilder(command)
+        ProcessBuilder builder = new ProcessBuilder(command)
                 .directory(workingDirectory.toFile())
-                .redirectErrorStream(true)
-                .start();
+                .redirectErrorStream(true);
+        builder.environment().put(RESTART_ENV, workingDirectory.resolve(RESTART_FILE).toAbsolutePath().normalize().toString());
+        Process process = builder.start();
         try {
             int exit = process.waitFor();
             if (exit != 0) {

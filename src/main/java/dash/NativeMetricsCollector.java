@@ -28,7 +28,8 @@ public class NativeMetricsCollector {
         try (Stream<ProcessHandle> processes = ProcessHandle.allProcesses()) {
             Optional<Long> tagged = processes.filter(p -> {
                 String cmd = p.info().commandLine().orElse("");
-                return cmd.contains("java") && cmd.contains(expectedTag);
+                return cmd.contains("java") && cmd.contains(expectedTag)
+                        && runsIn(p.info().arguments().orElse(null), cmd, expectedTag);
             }).map(ProcessHandle::pid).findFirst();
             if (tagged.isPresent()) {
                 return tagged;
@@ -53,6 +54,32 @@ public class NativeMetricsCollector {
         } catch (Exception e) {
             return Optional.empty();
         }
+    }
+
+    /**
+     * The folder must match completely: /srv/survival is not /srv/survival2, and mixing them up would stop the wrong server.
+     * {@code arguments} is null when the system only knows the whole command line.
+     */
+    static boolean runsIn(String[] arguments, String commandLine, String tag) {
+        String quoted = "-Dneodash.server.dir=\"" + tag.substring("-Dneodash.server.dir=".length()) + "\"";
+        if (arguments != null && arguments.length > 0) {
+            for (String argument : arguments) {
+                if (argument.equals(tag) || argument.contains(quoted)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (commandLine.contains(quoted)) {
+            return true;
+        }
+        for (int i = commandLine.indexOf(tag); i >= 0; i = commandLine.indexOf(tag, i + 1)) {
+            int end = i + tag.length();
+            if (end == commandLine.length() || Character.isWhitespace(commandLine.charAt(end))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // 2. LINUX RAM (RSS)

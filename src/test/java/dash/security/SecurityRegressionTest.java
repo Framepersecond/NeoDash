@@ -50,6 +50,7 @@ public final class SecurityRegressionTest {
         testUnauthenticatedRoleAndAdminAuthorization();
         testRoleHierarchyAndGrantRules();
         testPanelFileGuardLayouts();
+        dash.ProcessMatchTest.run();
         testRedactorAndVersionCompareEdgeCases();
         testTitleIsEscapedAndConfigSecretsAreMasked();
         testDiscordWebhookPolicy();
@@ -316,6 +317,9 @@ public final class SecurityRegressionTest {
                     "a server folder equal to the data root hides only the panel's reserved files");
             check(!PanelFileGuard.isPanelData(base, servers, servers.resolve("server.properties")),
                     "the default layout (servers inside the data root) must stay unrestricted");
+            check(PanelFileGuard.containsPanelData(data, data) && PanelFileGuard.containsPanelData(data, base)
+                            && !PanelFileGuard.containsPanelData(data, servers) && !PanelFileGuard.containsPanelData(data, base.resolve("dat")),
+                    "folders around the panel data are recognised");
         } finally {
             deleteTree(base);
         }
