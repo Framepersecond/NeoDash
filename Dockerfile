@@ -8,7 +8,7 @@ WORKDIR /app
 
 # Build the release JAR before building the image. This keeps the image input
 # immutable and avoids executing an unverified "latest" download at build time.
-ARG JAR_FILE=target/NeoDash-3.1.1.jar
+ARG JAR_FILE=target/NeoDash-3.2.0.jar
 COPY ${JAR_FILE} /app/app.jar
 
 RUN test -s /app/app.jar \

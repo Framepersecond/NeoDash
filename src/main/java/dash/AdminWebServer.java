@@ -371,6 +371,7 @@ public class AdminWebServer {
         // Dash panels push a rotated bridge secret here (Bearer = the current secret of that server record).
         server.createContext("/api/bridge/peer-rotate", withRequestLogging(new PeerSecretHandler(true)));
         server.createContext("/api/bridge/peer-check", withRequestLogging(new PeerSecretHandler(false)));
+        server.createContext("/api/bridge/shared", new SharedDataHandler());
 
         server.createContext("/server/settings", withSetupGate(new ServerSettingsHandler()));
         server.createContext("/server/permissions", withSetupGate(new ServerPermissionsHandler()));
@@ -6664,7 +6665,7 @@ public class AdminWebServer {
         static final String BUILD_TOOLS_URL = "https://hub.spigotmc.org/jenkins/job/BuildTools/lastSuccessfulBuild/artifact/target/BuildTools.jar";
         private static final String NEOFORGE_MAVEN_BASE = "https://maven.neoforged.net/releases/net/neoforged/neoforge";
         private static final String NEOFORGE_LEGACY_MAVEN_BASE = "https://maven.neoforged.net/releases/net/neoforged/forge";
-        private static final String PAPER_USER_AGENT = "NeoDash/3.1.1";
+        private static final String PAPER_USER_AGENT = "NeoDash/3.2.0";
         private static final String GITHUB_INSTALLER_USER_AGENT = "NeoDash-Installer";
         private static final Pattern MAJOR_MINOR_VERSION_PATTERN = Pattern.compile("^(\\d+)\\.(\\d+).*");
         private static final Pattern MAVEN_METADATA_VERSION_PATTERN =
@@ -9777,6 +9778,68 @@ public class AdminWebServer {
                     + dash.bridge.BridgeSecurity.sha256Hex(current).substring(0, 16) + " new="
                     + dash.bridge.BridgeSecurity.sha256Hex(newSecret).substring(0, 16) + " mode=pushed-by-dash ip=" + ip);
             sendResponse(t, "{\"success\":true}");
+        }
+    }
+
+    private dash.share.SharedData sharedData;
+
+    private synchronized dash.share.SharedData sharedData() throws java.sql.SQLException, IOException {
+        if (sharedData == null) {
+            sharedData = new dash.share.SharedData(Path.of(System.getProperty("neodash.db", "neodash_v2.db")).toAbsolutePath().resolveSibling("shared-modules.db"));
+        }
+        return sharedData;
+    }
+
+    /**
+     * {@code POST /api/bridge/shared?server_id=N}: the Dash modules of one server exchange money and saved values with the other
+     * servers ({@link dash.share.SharedData}). Same rule as the peer endpoints: only the bearer secret of that server record counts.
+     */
+    private final class SharedDataHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange t) throws IOException {
+            t.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+            t.getResponseHeaders().set("Cache-Control", "no-store");
+            if (!"/api/bridge/shared".equals(t.getRequestURI().getPath())) {
+                sendResponseWithStatus(t, 404, "{\"success\":false}");
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(t.getRequestMethod())) {
+                sendResponseWithStatus(t, 405, "{\"success\":false}");
+                return;
+            }
+            String ip = getClientIp(t);
+            // per server: a wrong secret of one must not lock out the others on the same machine
+            String limiterKey = "shared|" + ip + "|" + parseServerId(getQueryParam(t.getRequestURI().getRawQuery(), "server_id"));
+            if (!peerSecretLimiter.isAllowed(limiterKey)) {
+                sendResponseWithStatus(t, 429, "{\"success\":false,\"error\":\"Too many attempts\"}");
+                return;
+            }
+            long serverId = parseServerId(getQueryParam(t.getRequestURI().getRawQuery(), "server_id"));
+            Optional<DatabaseManager.ServerRecord> record = serverId > 0 ? databaseManager.getServerById(serverId) : Optional.empty();
+            String secret = record.map(r -> trimToEmpty(r.bridgeSecret())).orElse("");
+            if (secret.isBlank() || !dash.bridge.BridgeSecurity.bearerMatchesSecret(t.getRequestHeaders().getFirst("Authorization"), secret)) {
+                peerSecretLimiter.recordFailure(limiterKey);
+                WebActionLogger.log("BRIDGE_PEER_AUTH_FAILED", "path=/api/bridge/shared serverId=" + serverId + " ip=" + ip);
+                sendResponseWithStatus(t, 403, "{\"success\":false,\"error\":\"Forbidden\"}");
+                return;
+            }
+            peerSecretLimiter.recordSuccess(limiterKey);
+            byte[] body = readRequestBodyOrReject(t, dash.share.SharedData.MAX_BODY);
+            if (body == null) {
+                return;
+            }
+            String answer;
+            try {
+                answer = sharedData().sync(serverId, new String(body, StandardCharsets.UTF_8));
+            } catch (IllegalArgumentException | dash.mcp.McpJson.ParseException ex) {
+                sendResponseWithStatus(t, 400, "{\"success\":false,\"error\":\"Bad request\"}");
+                return;
+            } catch (java.sql.SQLException | RuntimeException ex) {
+                WebActionLogger.log("SHARED_DATA_FAILED", "serverId=" + serverId + " " + ex.getClass().getSimpleName());
+                sendResponseWithStatus(t, 500, "{\"success\":false}");
+                return;
+            }
+            sendResponse(t, answer);
         }
     }
 

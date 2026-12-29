@@ -70,6 +70,7 @@ public final class SecurityRegressionTest {
         TwoFactorTest.run();
         SessionsTest.run();
         PanelAccessTest.run();
+        dash.share.SharedDataTest.run();
         AuditChainTest.run();
         FleetRotationTest.run();
         FleetWatchTest.run();

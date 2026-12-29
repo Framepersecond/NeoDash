@@ -29,8 +29,8 @@ public final class PanelAccess {
      * over loopback without any forwarding header: health probes and the NeoDash bridge (which still needs its secret).
      * The panel pages, the APIs and the MCP endpoint are never exempt.
      */
-    /** NeoDash: its health probe and the two peer endpoints a Dash panel on the same host calls (bearer secret still needed). */
-    static final Set<String> LOOPBACK_EXEMPT = Set.of("/health", "/api/bridge/peer-rotate", "/api/bridge/peer-check");
+    /** NeoDash: its health probe and the three peer endpoints a Dash panel on the same host calls (bearer secret still needed). */
+    static final Set<String> LOOPBACK_EXEMPT = Set.of("/health", "/api/bridge/peer-rotate", "/api/bridge/peer-check", "/api/bridge/shared");
     static final List<String> FORWARDING_HEADERS = List.of("X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP", "Forwarded");
     static final long AUDIT_PER_IP_MILLIS = 10 * 60_000L;
     static final int AUDIT_PER_MINUTE = 20;

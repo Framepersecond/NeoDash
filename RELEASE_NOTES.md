@@ -1,5 +1,14 @@
 # NeoDash Release Notes
 
+## 3.2.0 - 2026-12-29
+
+Back up your NeoDash folder before updating.
+
+### New
+
+- **Shared data for Dash modules:** servers with Dash, ForgeDash or FabricDash 5.3.0 can share money, daily rewards, kits, vanish and private messages. Switch it on in the module on each server. NeoDash keeps the data in `shared-modules.db`; include this file in your backups.
+- If NeoDash is not running for a while, the servers keep working and send their changes later.
+
 ## 3.1.1 - 2026-12-28
 
 Back up your NeoDash folder before updating.
