@@ -351,7 +351,7 @@ public class ServerInsightsManager {
     }
 
     private List<String> tailLog(Path root, int maxLines) {
-        Path latestLog = root.resolve("logs").resolve("latest.log");
+        Path latestLog = dash.pumpkin.PumpkinServer.consoleLog(root);
         Path screenLog = root.resolve("logs").resolve("neodash-screen.log");
         Path fallback = root.resolve("server.log");
         Path log = Files.isRegularFile(latestLog) ? latestLog : (Files.isRegularFile(screenLog) ? screenLog : fallback);

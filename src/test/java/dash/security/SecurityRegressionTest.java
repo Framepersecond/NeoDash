@@ -51,6 +51,8 @@ public final class SecurityRegressionTest {
         testRoleHierarchyAndGrantRules();
         testPanelFileGuardLayouts();
         dash.ProcessMatchTest.run();
+        dash.pumpkin.PumpkinTest.run();
+        dash.bridge.PanelProxyTest.runAll();
         testRedactorAndVersionCompareEdgeCases();
         testTitleIsEscapedAndConfigSecretsAreMasked();
         testDiscordWebhookPolicy();

@@ -1,5 +1,25 @@
 # NeoDash Release Notes
 
+## 3.3.0 - 2027-01-01
+
+Back up your NeoDash folder before updating.
+
+### Experimental: Pumpkin
+
+- NeoDash can install [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin), the Minecraft server written in Rust, together with PatchBukkit and Dash 5.5.0. The first installation builds it on your computer and takes several minutes.
+- Only Minecraft 26.3. Not possible on Windows and in the Docker image.
+- If a new plugin keeps a Pumpkin server from starting, it is set aside and the server starts again.
+- This is an experiment. Make backups, and do not use it for a server you cannot lose.
+
+### Fixed
+
+- **Server panels behind HTTPS:** when you open NeoDash through HTTPS, the panel of a server on the same computer opens under the address of NeoDash. Before, the browser could not connect.
+- The registration link for the first owner uses the real address.
+- A running server without the Dash panel is no longer shown as offline.
+- The number of players counted players who were offline.
+- Sign-in: password managers such as Bitwarden fill in the 6-digit code. Recovery codes have their own field.
+- Phone: the page can be scrolled while a text field is open.
+
 ## 3.2.0 - 2026-12-29
 
 Back up your NeoDash folder before updating.

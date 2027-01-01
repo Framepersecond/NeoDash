@@ -28,7 +28,7 @@ public class NativeMetricsCollector {
         try (Stream<ProcessHandle> processes = ProcessHandle.allProcesses()) {
             Optional<Long> tagged = processes.filter(p -> {
                 String cmd = p.info().commandLine().orElse("");
-                return cmd.contains("java") && cmd.contains(expectedTag)
+                return (cmd.contains("java") || cmd.contains("pumpkin")) && cmd.contains(expectedTag)
                         && runsIn(p.info().arguments().orElse(null), cmd, expectedTag);
             }).map(ProcessHandle::pid).findFirst();
             if (tagged.isPresent()) {
@@ -42,7 +42,7 @@ public class NativeMetricsCollector {
         // This works for scanned servers whose start script has not yet been tagged.
         try (Stream<ProcessHandle> processes = ProcessHandle.allProcesses()) {
             return processes.filter(p -> {
-                if (p.info().commandLine().map(c -> c.contains("java")).orElse(false)) {
+                if (p.info().commandLine().map(c -> c.contains("java") || c.contains("pumpkin")).orElse(false)) {
                     try {
                         String cwd = java.nio.file.Files.readSymbolicLink(
                                 Paths.get("/proc/" + p.pid() + "/cwd")).toAbsolutePath().normalize().toString();

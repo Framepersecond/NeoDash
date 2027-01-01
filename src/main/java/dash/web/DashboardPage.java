@@ -67,6 +67,7 @@ public class DashboardPage {
         boolean canManageServersGlobally = HtmlTemplate.can("dash.web.settings.write");
 
         int online = 0;
+        int measured = 0;
         double tpsSum = 0;
         long ramUsed = 0;
         StringBuilder cards = new StringBuilder();
@@ -75,6 +76,7 @@ public class DashboardPage {
             DatabaseManager.ServerRecord server = item.server();
             if (item.online()) {
                 online++;
+                if (item.panel()) measured++;
                 tpsSum += item.snapshot().tps();
                 ramUsed += Math.max(0, item.snapshot().ramUsedMb());
             }
@@ -154,7 +156,7 @@ public class DashboardPage {
                 .append(total == 0 ? "No servers yet" : online + " of " + total + " online").append("</div></div>")
                 .append("<div style=\"display:flex;gap:36px;flex-wrap:wrap;position:relative\">")
                 .append(heroFact("SERVERS", String.valueOf(total)))
-                .append(heroFact("AVG TPS", online == 0 ? "—" : String.format(Locale.ROOT, "%.1f", tpsSum / online)))
+                .append(heroFact("AVG TPS", measured == 0 ? "—" : String.format(Locale.ROOT, "%.1f", tpsSum / measured)))
                 .append(heroFact("RAM IN USE", ramUsed >= 1024 ? String.format(Locale.ROOT, "%.1f GB", ramUsed / 1024.0) : ramUsed + " MB"))
                 .append(heroFact("GROUPS", String.valueOf(groups.size())))
                 .append("</div>");
@@ -249,8 +251,8 @@ public class DashboardPage {
                 .append("<span id='server-status-").append(id).append("' class='nd-pill' style='").append(pillStyle(online)).append("'>")
                 .append(online ? "Online" : "Offline").append("</span></div>")
                 .append("<div style='display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px'>")
-                .append("<div class='nd-tile'><div class='nd-tile-k'>TPS</div><div class='nd-tile-v' id='server-tps-").append(id).append("'>").append(online ? tps : "N/A").append("</div></div>")
-                .append("<div class='nd-tile'><div class='nd-tile-k'>RAM</div><div class='nd-tile-v' id='server-ram-").append(id).append("'>").append(online ? ram : "N/A").append("</div></div>")
+                .append("<div class='nd-tile'><div class='nd-tile-k'>TPS</div><div class='nd-tile-v' id='server-tps-").append(id).append("'>").append(item.panel() ? tps : "N/A").append("</div></div>")
+                .append("<div class='nd-tile'><div class='nd-tile-k'>RAM</div><div class='nd-tile-v' id='server-ram-").append(id).append("'>").append(item.panel() ? ram : "N/A").append("</div></div>")
                 .append("<div class='nd-tile'><div class='nd-tile-k'>").append(escapeHtml(bridgePackageLabel).toUpperCase(Locale.ROOT)).append("</div><div class='nd-tile-v' id='server-dash-version-").append(id).append("'>")
                 .append(dashVersion.isBlank() ? "Not reported" : escapeHtml(dashVersion)).append("</div></div></div>")
                 .append("<span id='server-dash-update-").append(id).append("' class='").append(updateAvailable ? "" : "hidden")
@@ -481,7 +483,7 @@ public class DashboardPage {
             String bootingScript = processRunning ? renderBootingRefreshScript(serverId) : "";
             String offlineContent = HtmlTemplate.statsHeader(snapshot, serverId) + layout
                     + "<div data-screen-label=\"Server\" class=\"nd-col\">"
-                    + ServerToolsPanel.crashBanner()
+                    + ServerToolsPanel.crashBanner() + panelMissing(server)
                     + stateCard
                     + fleetDetail(serverId)
                     + (canProperties ? renderOfflineServerPropertiesEditor(serverId, server) : "")
@@ -513,7 +515,7 @@ public class DashboardPage {
         String startupLogPanel = showStartupLog ? renderBootingAwaitingSetupSection(serverId) : "";
         String startupLogScript = showStartupLog ? renderBootingRefreshScript(serverId, false) : "";
 
-        String content = HtmlTemplate.statsHeader(snapshot, serverId) + layout + ServerToolsPanel.crashBanner()
+        String content = HtmlTemplate.statsHeader(snapshot, serverId) + layout + ServerToolsPanel.crashBanner() + panelMissing(server)
                 + "<div data-screen-label=\"Server\" class=\"nd-srv\"><div class=\"nd-col\">"
                 + startupLogPanel
                 + M3.section("monitoring", "Performance", "<span style='font-size:12px;color:var(--onv)'>Live from the server process</span>",
@@ -569,6 +571,13 @@ public class DashboardPage {
                 + "<div style='position:relative'>" + action + "</div></section>";
     }
 
+    private static String panelMissing(DatabaseManager.ServerRecord server) {
+        return dash.pumpkin.PumpkinServer.lacksDash(server.pathToDir())
+                ? "<div id='nd-no-dash' style='margin-bottom:16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 16px;border-radius:20px;background:var(--warnc);color:var(--onwarnc);font-weight:500'>"
+                + "<span class='material-symbols-rounded' aria-hidden='true'>extension_off</span><span style='flex:1 1 200px;min-width:0'>This server runs without Dash, the web panel.</span>"
+                + M3.button("filled", "download", "Install Dash", "type='button' data-t='panel-install'") + "</div>" : "";
+    }
+
     private static String renderBootingAwaitingSetupSection(long serverId) {
         return "<section style='background:var(--warnc);color:var(--onwarnc);border-radius:32px;overflow:hidden'>"
                 + "<div style='display:flex;align-items:center;gap:16px;padding:20px 24px;flex-wrap:wrap'><m3-loader size='44' color='var(--warn)'></m3-loader>"
@@ -588,7 +597,7 @@ public class DashboardPage {
                 + "function esc(v){return String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}"
                 + "async function pollStatus(){try{const resp=await fetch('/api/server/'+sid+'/status',{credentials:'same-origin'});if(!resp.ok){return;}const status=await resp.json();"
                 + "if(status&&status.online===false){sawStarting=true;if(state){state.textContent='Server is starting…';}}"
-                + "if(status&&status.online===true&&sawStarting){window.location.href='/server/plugin-dashboard?id='+encodeURIComponent(sid);}}catch(_){}}"
+                + "if(status&&status.online===true&&(sawStarting||!/[?&]restart=1/.test(location.search))){window.location.href='/server/plugin-dashboard?id='+encodeURIComponent(sid);}}catch(_){}}"
                 + "async function pollLog(){try{const resp=await fetch('/api/server/'+sid+'/console/log',{credentials:'same-origin'});if(!resp.ok){if(state){state.textContent='Log unavailable';}return;}"
                 + "const data=await resp.json();const lines=Array.isArray(data&&data.lines)?data.lines:[];"
                 + "if(out){out.innerHTML=lines.length?lines.map(esc).join('\\n'):'Waiting for startup log…';out.scrollTop=out.scrollHeight;}"
@@ -603,6 +612,9 @@ public class DashboardPage {
             rootPath = Path.of(server.pathToDir()).toAbsolutePath().normalize();
         } catch (Exception ex) {
             return M3.section("tune", "server.properties", null, M3.banner("error", "Unable to resolve the server path.", "err"));
+        }
+        if (dash.pumpkin.PumpkinServer.is(rootPath)) {
+            return M3.section("tune", "pumpkin.toml", null, M3.banner("info", "Pumpkin keeps its settings in pumpkin.toml. Open it in the file manager while the server is stopped.", "info"));
         }
         Path propertiesFile = rootPath.resolve("server.properties").normalize();
         if (!propertiesFile.startsWith(rootPath)) {
@@ -1345,6 +1357,10 @@ public class DashboardPage {
             ServerStateCache.ServerStateSnapshot snapshot) {
 
         private boolean online() {
+            return snapshot != null && snapshot.running();
+        }
+
+        private boolean panel() {
             return snapshot != null && snapshot.online();
         }
     }

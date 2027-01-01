@@ -8,6 +8,8 @@ import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
+import dash.pumpkin.PumpkinBuild;
+import dash.pumpkin.PumpkinServer;
 import dash.util.YamlConfiguration;
 import dash.bridge.BridgeApiClient;
 import dash.bridge.MetricsCache;
@@ -384,6 +386,8 @@ public class AdminWebServer {
         server.createContext("/server/delete", withSetupGate(new ServerDeleteHandler()));
         server.createContext("/server/action", withSetupGate(new ServerActionHandler()));
         server.createContext("/server/plugin-dashboard", withSetupGate(new PluginDashboardOpenHandler()));
+        dash.process.ScreenRunner.panelUrl = this::panelUrlFor;
+        server.createContext(dash.bridge.PanelProxy.PATH, withSetupGate(this::servePanel));
         server.createContext("/server/restart-from-plugin", withSetupGate(new ServerRestartFromPluginHandler()));
         server.createContext("/server/files/edit", withSetupGate(new ServerFileEditHandler()));
         server.createContext("/server/files/delete", withSetupGate(new ServerFileDeleteHandler()));
@@ -474,6 +478,7 @@ public class AdminWebServer {
                 HtmlTemplate.clearUiPermissions();
                 return;
             }
+            rememberOrigin(exchange);
             if (isAuthenticated(exchange) && ensureFeatureGate(exchange)) {
                 REQUEST_URI_CONTEXT.remove();
                 HtmlTemplate.clearUiLanguage();
@@ -3606,7 +3611,7 @@ public class AdminWebServer {
                         }
                         Path propertiesPath = serverDir.resolve("server.properties").toAbsolutePath().normalize();
                         Path parent = propertiesPath.getParent();
-                        if (!Files.exists(propertiesPath)) {
+                        if (!Files.exists(propertiesPath) && !PumpkinServer.is(serverDir)) {
                             Files.writeString(propertiesPath, "server-port=" + record.port() + "\n",
                                     StandardCharsets.UTF_8);
                         }
@@ -4322,7 +4327,8 @@ public class AdminWebServer {
                         taken.add(bridgePort);
                         rcon = ServerClone.pickFreePort(25575, taken, AdminWebServer::canBindPort);
                     }
-                    ServerClone.rewriteServerProperties(props, source.port(), gamePort, rcon);
+                    if (PumpkinServer.is(target)) PumpkinServer.separateCopy(target, gamePort, pumpkinManagementPort(gamePort, bridgePort));
+                    else ServerClone.rewriteServerProperties(props, source.port(), gamePort, rcon);
                     ServerClone.rewriteLauncherPaths(target, sourceDir, target);
                     if (bridge) {
                         int rewritten = 0;
@@ -4705,6 +4711,7 @@ public class AdminWebServer {
                     }
                 } catch (IOException ignored) {}
             }
+            port = PumpkinServer.is(dir) ? PumpkinServer.port(dir, port) : port;
             String serverType = detectServerType(dir);
             String mcVersion = detectMinecraftVersion(dir);
             String startCommand = detectStartScript(dir);
@@ -4767,6 +4774,7 @@ public class AdminWebServer {
             List<String> why = new ArrayList<>();
             Path props = dir.resolve("server.properties");
             if (Files.isRegularFile(props) && propertiesLookLikeMinecraft(props)) why.add("server.properties");
+            if (PumpkinServer.is(dir)) why.add("pumpkin.toml");
             String jar = minecraftJarIn(dir);
             if (jar != null) why.add(jar);
             Path libraries = dir.resolve("libraries");
@@ -4854,6 +4862,7 @@ public class AdminWebServer {
         }
 
         private String detectServerType(Path dir) {
+            if (PumpkinServer.is(dir)) return "Pumpkin";
             Path libraries = dir.resolve("libraries");
             if (Files.isDirectory(libraries.resolve("net/neoforged/neoforge"))) return "NeoForge";
             if (Files.isDirectory(libraries.resolve("net/minecraftforge/forge"))) return "Forge";
@@ -5092,6 +5101,10 @@ public class AdminWebServer {
                             out.addProperty("panelRuns", JavaNeed.panelSupports(version));
                         }
                     }
+                    case "/api/install/assist/pumpkin" -> {
+                        out.addProperty("ready", PumpkinBuild.ready(NeoDash.getDataRoot()));
+                        out.addProperty("missing", PumpkinBuild.missing(NeoDash.getDataRoot()));
+                    }
                     case "/api/install/assist/buildtools" -> {
                         String pinned = pinnedBuildToolsSha256();
                         out.addProperty("pinned", pinned != null && pinned.matches("(?i)[a-f0-9]{64}"));
@@ -5188,9 +5201,53 @@ public class AdminWebServer {
         }
     }
 
+    /** Newest Dash of the bridge library that runs on Pumpkin. */
+    private Optional<Path> pumpkinDashInLibrary() {
+        if (!Files.isDirectory(bridgeLibrary())) return Optional.empty();
+        try (var files = Files.list(bridgeLibrary())) {
+            return files.filter(f -> f.getFileName().toString().toLowerCase(Locale.ROOT).matches("dash-(?!.*(-mc|sources)).*\\.jar"))
+                    .filter(f -> PumpkinServer.dashRuns(PumpkinServer.dashVersion(f)))
+                    .max((a, b) -> ManualUpdate.compare(PumpkinServer.dashVersion(a), PumpkinServer.dashVersion(b)));
+        } catch (IOException ex) {
+            return Optional.empty();
+        }
+    }
+
+    private boolean pumpkinDashReleased() {
+        Object[] cached = bridgeAvailabilityCache.get(PumpkinServer.TYPE);
+        if (cached != null && System.currentTimeMillis() - (Long) cached[0] < 600_000L) return "github".equals(cached[1]);
+        boolean released = false;
+        try {
+            released = PumpkinServer.dashRuns(new ServerInstallHandler().fetchJsonObject("https://api.github.com/repos/Framepersecond/Dash/releases/latest",
+                    Map.of("User-Agent", "NeoDash-Installer", "Accept", "application/vnd.github+json")).get("tag_name").getAsString());
+        } catch (RuntimeException ignored) {
+            // not reachable: the installer tries again itself
+        }
+        bridgeAvailabilityCache.put(PumpkinServer.TYPE, new Object[]{System.currentTimeMillis(), released ? "github" : ""});
+        return released;
+    }
+
+    /** Free port for Pumpkin's management interface, also away from the Pumpkin servers that are not running right now. */
+    private int pumpkinManagementPort(Integer... taken) {
+        java.util.Set<Integer> used = new java.util.HashSet<>();
+        for (Integer port : taken) if (port != null) used.add(port);
+        for (DatabaseManager.ServerRecord server : databaseManager.listServers()) {
+            used.add(server.port());
+            if (server.dashPort() != null) used.add(server.dashPort());
+            if (server.bridgeApiPort() != null) used.add(server.bridgeApiPort());
+            try {
+                Path root = resolveHostPath(server.pathToDir());
+                if (PumpkinServer.is(root)) used.add(PumpkinServer.managementPort(root));
+            } catch (RuntimeException ignored) {
+                // a server without a folder has no port to avoid
+            }
+        }
+        return freePort(25585, used);
+    }
+
     private final Map<String, Object[]> bridgeAvailabilityCache = new java.util.concurrent.ConcurrentHashMap<>();
 
-    /** Where the web panel for this server type/version would come from: "library", "github", "modrinth" or "" (none). */
+    /** Where the web panel for this server type/version would come from: "library", "github", "modrinth", "bundled" or "" (none). */
     private String bridgeSource(String type, String mcVersion) {
         String pkg = switch (trimToEmpty(type).toUpperCase(Locale.ROOT)) {
             case "FABRIC", "QUILT" -> "FabricDash";
@@ -5199,6 +5256,10 @@ public class AdminWebServer {
             default -> "Dash";
         };
         if (pkg.isEmpty() || !JavaNeed.panelSupports(mcVersion)) return "";
+        if (PumpkinServer.TYPE.equalsIgnoreCase(trimToEmpty(type))) {
+            boolean inLibrary = pumpkinDashInLibrary().isPresent();
+            return PumpkinServer.dashSource(inLibrary, !inLibrary && pumpkinDashReleased(), PumpkinServer.bundlesDash());
+        }
         if (localBridgeJar(pkg, mcVersion).isPresent()) return "library";
         if ("Dash".equals(pkg)) return "github";
         String key = pkg + "|" + mcVersion;
@@ -5389,7 +5450,7 @@ public class AdminWebServer {
             case "PURPUR" -> "purpur";
             case "SPIGOT" -> "spigot";
             case "BUKKIT" -> "bukkit";
-            case "PAPER" -> "paper";
+            case "PAPER", "PUMPKIN" -> "paper"; // Pumpkin runs Paper plugins
             default -> "vanilla";
         };
     }
@@ -5558,6 +5619,10 @@ public class AdminWebServer {
         Path script = scriptName.isBlank() ? null : ctx.rootPath().resolve(scriptName).normalize();
         String quoted = binary.contains(" ") ? "\"" + binary + "\"" : binary;
         Pattern javaCall = Pattern.compile("^(\\s*(?:exec\\s+)?)(\"[^\"]*java\"|[^\\s\"]*java)(\\s+)");
+        if (PumpkinServer.is(ctx.rootPath())) {
+            // Pumpkin is no Java program; its start script only names the Java for the plugins, and Paper decides which one they need
+            throw new IOException("Pumpkin runs its plugins on Java " + PumpkinBuild.JAVA + ". It cannot be changed.");
+        }
         if (script != null && script.startsWith(ctx.rootPath()) && Files.isRegularFile(script)) {
             List<String> lines = new ArrayList<>(Files.readAllLines(script, StandardCharsets.UTF_8));
             Path backupDir = ctx.rootPath().resolve(".neodash");
@@ -5648,7 +5713,12 @@ public class AdminWebServer {
             switch (pkg) {
                 case "FabricDash" -> installer.installLatestFabricDashPlugin(staging, mc, log);
                 case "ForgeDash" -> installer.installLatestForgeDashPlugin(staging, mc, log);
-                default -> installer.installLatestDashPlugin(staging, log);
+                default -> {
+                    if (!PumpkinServer.TYPE.equals(kind)) installer.installLatestDashPlugin(staging, log);
+                    else if (!installer.installDashForPumpkin(staging, log)) {
+                        throw new IOException("The web panel on Pumpkin needs Dash " + PumpkinServer.DASH_FROM + " or newer, which is not published yet.");
+                    }
+                }
             }
             if (!Files.isRegularFile(target)) throw new IOException("No " + pkg + " build was found for Minecraft " + mc + ".");
             if (!old.isEmpty()) {
@@ -5663,6 +5733,7 @@ public class AdminWebServer {
                 }
             }
             Files.move(target, folder.resolve(pkg + ".jar"), StandardCopyOption.REPLACE_EXISTING);
+            if ("Dash".equals(pkg) && !ctx.server().usePluginInterface()) connectNewPanel(ctx, installer, log);
             if ("FabricDash".equals(pkg)) installer.ensureFabricApi(folder, mc, log);
             if ("FabricDash".equals(pkg) && syncFabricDashBridgeConfig(root, ctx.server())) {
                 appendInstallLog(log, "Bridge settings written to config/fabricdash/config.yml.");
@@ -5685,6 +5756,18 @@ public class AdminWebServer {
             runServerCommandAction(ctx.serverId(), "restart", "RESTART", "restart after panel update", clientIp);
         }
         return pkg + " is up to date" + (old.isEmpty() ? " (it was not installed before)." : ". The previous jar is kept for a rollback.");
+    }
+
+    /** The server ran without a panel until now: gives the new one NeoDash's port and secret, and lets NeoDash use it. */
+    private void connectNewPanel(ServerContext ctx, ServerInstallHandler installer, List<String> log) throws IOException {
+        DatabaseManager.ServerRecord s = ctx.server();
+        int port = s.bridgeApiPort() == null || s.bridgeApiPort() <= 0 ? 8081 : s.bridgeApiPort();
+        String secret = s.bridgeSecret() == null || s.bridgeSecret().isBlank() ? ServerClone.newSecret() : s.bridgeSecret();
+        Path config = ctx.rootPath().resolve("plugins").resolve("Dash").resolve("config.yml");
+        if (!ServerClone.rewriteBridgeConfig(config, port, secret)) installer.writeDashPluginConfig(ctx.rootPath(), port, secret);
+        databaseManager.updateServer(s.id(), s.name(), s.pathToDir(), s.runnerType(), s.startCommand(), s.port(), port, port,
+                secret, s.ipAddress(), true, s.sslEnabled(), s.publicUrl());
+        appendInstallLog(log, "The panel uses port " + port + ".");
     }
 
     private String rollbackBridge(ServerContext ctx, String clientIp, boolean restart) throws IOException {
@@ -5805,6 +5888,7 @@ public class AdminWebServer {
     private String upgradeServer(ServerContext ctx, String target, boolean updateAddons, List<String> log, String clientIp) throws Exception {
         String kind = serverKind(ctx);
         if ("FORGE".equals(kind)) throw new IOException("Classic Forge servers cannot be upgraded automatically.");
+        if (PumpkinServer.TYPE.equals(kind)) throw new IOException("Pumpkin servers cannot be upgraded automatically yet.");
         String from = serverMinecraftVersion(ctx);
         appendInstallLog(log, "Step 1: Checking add-ons for Minecraft " + target + "...");
         JsonObject plan = upgradePlan(ctx, target);
@@ -6068,11 +6152,12 @@ public class AdminWebServer {
 
     private boolean looksLikeCleanShutdown(Path root, long startedAt) {
         // A start that fails before Minecraft writes its log leaves the previous run's (clean) log behind.
-        if (startedAt > 0 && root.resolve("logs").resolve("latest.log").toFile().lastModified() < startedAt - 2_000L) return false;
+        if (startedAt > 0 && dash.pumpkin.PumpkinServer.consoleLog(root).toFile().lastModified() < startedAt - 2_000L) return false;
         List<String> tail = readNativeConsoleLines(root, 40);
         String text = String.join("\n", tail);
         boolean stopped = text.contains("Stopping server") || text.contains("Stopping the server") || text.contains("All dimensions are saved")
-                || text.contains("ThreadedAnvilChunkStorage: All dimensions are saved") || text.contains("Closing Server");
+                || text.contains("ThreadedAnvilChunkStorage: All dimensions are saved") || text.contains("Closing Server")
+                || text.contains("The server has stopped."); // Pumpkin
         return stopped && !text.contains("Crashed!") && !text.contains("Exception in server tick loop") && !text.contains("This crash report has been saved");
     }
 
@@ -6082,9 +6167,13 @@ public class AdminWebServer {
         while (!ws.crashes.isEmpty() && now - ws.crashes.peekFirst() > 600_000L) ws.crashes.removeFirst();
         boolean loop = ws.crashes.size() > 3;
         String auto;
-        if (diagnosis.fix() != null) {
+        // the start script sets the new plugins aside, so the next start has a chance
+        boolean otherCause = diagnosis.fix() != null && !"disable".equals(diagnosis.fix().kind());
+        if (otherCause) dash.pumpkin.PumpkinServer.excusePlugins(ctx.rootPath()); // e.g. a port in use is not the fault of a plugin
+        boolean blamed = !otherCause && !loop && watchdogEnabled(ctx.serverId()) && dash.pumpkin.PumpkinServer.blamesPlugins(ctx.rootPath());
+        if (diagnosis.fix() != null && !blamed) {
             auto = "waiting";
-        } else if (startup) {
+        } else if (startup && !blamed) {
             auto = "startup";
         } else if (!watchdogEnabled(ctx.serverId())) {
             auto = "off";
@@ -6098,7 +6187,7 @@ public class AdminWebServer {
         dash.web.CrashBoard.set(ctx.serverId(), diagnosis.fix() != null ? "Fix found for server crash" : startup ? "Server failed to start" : "Server crashed", diagnosis.summary());
         String title = diagnosis.fix() != null ? "Fix found for server crash" : startup ? "Server failed to start" : "Server crashed";
         String detail = diagnosis.summary() + switch (auto) {
-            case "restarted" -> " The watchdog restarted it.";
+            case "restarted" -> blamed ? " It is started again without the plugins that were new." : " The watchdog restarted it.";
             case "loop" -> " It crashed " + ws.crashes.size() + " times in 10 minutes, so the watchdog stopped restarting it.";
             case "waiting" -> " A fix is ready; open the server to review and apply it.";
             case "startup" -> " It stays off until the cause is fixed.";
@@ -6171,12 +6260,13 @@ public class AdminWebServer {
             java.util.Set<Integer> used = new java.util.HashSet<>();
             for (DatabaseManager.ServerRecord s : databaseManager.listServers()) used.add(s.port());
             int port = freePort(25565, used);
+            String file = PumpkinServer.is(root) ? "pumpkin.toml" : "server.properties";
             summary = "The game port is already used by another program, so Minecraft cannot open it.";
             fix = new CrashFix("port", "Move the server to port " + port,
-                    "Changes server-port in server.properties (and in NeoDash) to the free port " + port + ". Players then join on that port.",
-                    List.of("Set server-port=" + port + " in server.properties", "Save the new port in NeoDash", "Start the server"),
+                    "Changes server-port in " + file + " (and in NeoDash) to the free port " + port + ". Players then join on that port.",
+                    List.of("Set server-port=" + port + " in " + file, "Save the new port in NeoDash", "Start the server"),
                     Map.of("port", String.valueOf(port)));
-        } else if (all.contains("java.lang.OutOfMemoryError")) {
+        } else if (all.contains("java.lang.OutOfMemoryError") && !PumpkinServer.is(root)) {
             int current = currentHeapMb(root);
             long host = hostMemoryMb();
             int next = Math.max(2048, current > 0 ? current * 3 / 2 / 512 * 512 : 4096);
@@ -6344,6 +6434,7 @@ public class AdminWebServer {
             case "java" -> applyServerJava(ctx, d.get("java"), log);
             case "port" -> {
                 int port = Integer.parseInt(d.get("port"));
+                if (PumpkinServer.is(root)) PumpkinServer.setPort(root, port);
                 Path props = root.resolve("server.properties");
                 List<String> lines = Files.isRegularFile(props) ? new ArrayList<>(Files.readAllLines(props, StandardCharsets.UTF_8)) : new ArrayList<>();
                 boolean set = false;
@@ -6354,7 +6445,7 @@ public class AdminWebServer {
                     }
                 }
                 if (!set) lines.add("server-port=" + port);
-                Files.write(props, lines, StandardCharsets.UTF_8);
+                if (!PumpkinServer.is(root)) Files.write(props, lines, StandardCharsets.UTF_8);
                 DatabaseManager.ServerRecord s = ctx.server();
                 databaseManager.updateServer(s.id(), s.name(), s.pathToDir(), s.runnerType(), s.startCommand(), port, s.dashPort(),
                         s.bridgeApiPort() == null ? 8081 : s.bridgeApiPort(), s.bridgeSecret(), s.ipAddress(), s.usePluginInterface());
@@ -6609,6 +6700,7 @@ public class AdminWebServer {
                     }
                 }
             }
+            case PumpkinServer.TYPE -> out.add(new String[]{PumpkinBuild.MINECRAFT, ""});
             case "PURPUR" -> {
                 JsonArray versions = installer.fetchJsonObject("https://api.purpurmc.org/v2/purpur").getAsJsonArray("versions");
                 for (int i = versions.size() - 1; i >= 0; i--) out.add(new String[]{versions.get(i).getAsString(), ""});
@@ -6665,7 +6757,7 @@ public class AdminWebServer {
         static final String BUILD_TOOLS_URL = "https://hub.spigotmc.org/jenkins/job/BuildTools/lastSuccessfulBuild/artifact/target/BuildTools.jar";
         private static final String NEOFORGE_MAVEN_BASE = "https://maven.neoforged.net/releases/net/neoforged/neoforge";
         private static final String NEOFORGE_LEGACY_MAVEN_BASE = "https://maven.neoforged.net/releases/net/neoforged/forge";
-        private static final String PAPER_USER_AGENT = "NeoDash/3.2.0";
+        private static final String PAPER_USER_AGENT = "NeoDash/3.3.0";
         private static final String GITHUB_INSTALLER_USER_AGENT = "NeoDash-Installer";
         private static final Pattern MAJOR_MINOR_VERSION_PATTERN = Pattern.compile("^(\\d+)\\.(\\d+).*");
         private static final Pattern MAVEN_METADATA_VERSION_PATTERN =
@@ -6751,9 +6843,15 @@ public class AdminWebServer {
             if (!"PAPER".equals(serverType) && !"PURPUR".equals(serverType)
                     && !"SPIGOT".equals(serverType) && !"BUKKIT".equals(serverType)
                     && !"FABRIC".equals(serverType) && !"QUILT".equals(serverType)
-                    && !"NEOFORGE".equals(serverType) && !"VANILLA".equals(serverType)) {
-                sendJsonError(exchange, 400, "Type must be PAPER, PURPUR, SPIGOT, BUKKIT, FABRIC, QUILT, NEOFORGE, or VANILLA.");
+                    && !"NEOFORGE".equals(serverType) && !"VANILLA".equals(serverType) && !PumpkinServer.TYPE.equals(serverType)) {
+                sendJsonError(exchange, 400, "Type must be PAPER, PURPUR, SPIGOT, BUKKIT, FABRIC, QUILT, NEOFORGE, PUMPKIN, or VANILLA.");
                 return;
+            }
+            if (PumpkinServer.TYPE.equals(serverType)) {
+                String problem = !customDownloadUrl.isBlank() ? "Pumpkin is built on this machine, so it cannot be installed from a download URL."
+                        : !PumpkinBuild.MINECRAFT.equals(version) ? "Pumpkin only exists for Minecraft " + PumpkinBuild.MINECRAFT + "."
+                        : PumpkinBuild.missing(NeoDash.getDataRoot());
+                if (!problem.isEmpty()) { sendJsonError(exchange, 400, problem); return; }
             }
 
             // Required fields are validated first; a busy port is only reported once everything else is in order.
@@ -6836,11 +6934,15 @@ public class AdminWebServer {
                         throw new IllegalArgumentException("Modpacks are only supported on Fabric/Quilt.");
                     }
 
-                    String resolvedJavaBinary = provideJava(fVersion, requiresBuildTools(effectiveServerType), installLog);
+                    boolean pumpkin = PumpkinServer.TYPE.equals(effectiveServerType);
+                    String resolvedJavaBinary = provideJava(fVersion, pumpkin || requiresBuildTools(effectiveServerType), installLog);
 
                     appendInstallLog(installLog, "Step 4: Downloading base server files for " + effectiveServerType + "...");
                     Path serverJar = fInstallDir.resolve("server.jar");
-                    if (!fCustomDownloadUrl.isBlank()) {
+                    if (pumpkin) {
+                        PumpkinServer.install(PumpkinBuild.provide(NeoDash.getDataRoot(), resolvedJavaBinary, installLog), fInstallDir,
+                                fServerPort, pumpkinManagementPort(fServerPort, fBridgePort), fRamMb);
+                    } else if (!fCustomDownloadUrl.isBlank()) {
                         appendInstallLog(installLog, "Fetching from custom download URL...");
                         if ("NEOFORGE".equals(effectiveServerType)) {
                             Path installer = fInstallDir.resolve("neoforge-installer.jar");
@@ -6853,10 +6955,10 @@ public class AdminWebServer {
                         installBaseServerBinary(effectiveServerType, fVersion, fInstallDir, serverJar, installLog,
                                 resolvedJavaBinary);
                     }
-                    if (!"NEOFORGE".equals(effectiveServerType) && !new File(fInstallDir.toFile(), "server.jar").exists()) {
+                    if (!pumpkin && !"NEOFORGE".equals(effectiveServerType) && !new File(fInstallDir.toFile(), "server.jar").exists()) {
                         throw new IllegalStateException("Server jar download failed.");
                     }
-                    appendInstallLog(installLog, "NEOFORGE".equals(effectiveServerType)
+                    appendInstallLog(installLog, pumpkin ? "Pumpkin server files installed." : "NEOFORGE".equals(effectiveServerType)
                             ? "NeoForge server files installed."
                             : "Base server JAR downloaded.");
 
@@ -6915,7 +7017,8 @@ public class AdminWebServer {
                             } else {
                                 Path pluginsDir = fInstallDir.resolve("plugins");
                                 Files.createDirectories(pluginsDir);
-                                installLatestDashPlugin(pluginsDir, installLog);
+                                if (pumpkin) supportsBridgeIntegration = installDashForPumpkin(pluginsDir, installLog);
+                                else installLatestDashPlugin(pluginsDir, installLog);
                             }
                         } catch (Exception dashJarEx) {
                             String packageName = bridgePackageLabel(effectiveServerType);
@@ -6936,7 +7039,9 @@ public class AdminWebServer {
                             .replace("\\", "\\\\")
                             .replace("\"", "\\\"");
                     String startScriptContent;
-                    if ("NEOFORGE".equals(effectiveServerType)) {
+                    if (pumpkin) {
+                        startScriptContent = PumpkinServer.startScript(fInstallDir, PumpkinBuild.javaHome(resolvedJavaBinary));
+                    } else if ("NEOFORGE".equals(effectiveServerType)) {
                         writeNeoForgeJvmArgs(fInstallDir, fRamMb);
                         // run.sh calls plain `java`; pin the Java this Minecraft version needs so a different
                         // system Java (or none at all) cannot break the start.
@@ -6969,7 +7074,7 @@ public class AdminWebServer {
                     }
 
                     appendInstallLog(installLog, "Step 11: Pre-generating server config files...");
-                    writeServerPropertiesDefaults(fInstallDir, fServerPort);
+                    if (!pumpkin) writeServerPropertiesDefaults(fInstallDir, fServerPort);
                     if (supportsBridgeIntegration) {
                         if (useForgeDashBridge) {
                             writeForgeDashPluginConfig(fInstallDir, fBridgePort, fBridgeSecret);
@@ -7075,7 +7180,7 @@ public class AdminWebServer {
                 return false;
             }
             return switch (serverType.toUpperCase(Locale.ROOT)) {
-                case "PAPER", "PURPUR", "SPIGOT", "BUKKIT", "FABRIC", "QUILT", "NEOFORGE" -> true;
+                case "PAPER", "PURPUR", "SPIGOT", "BUKKIT", "FABRIC", "QUILT", "NEOFORGE", "PUMPKIN" -> true;
                 default -> false;
             };
         }
@@ -7180,6 +7285,33 @@ public class AdminWebServer {
         }
 
         private record NeoForgeInstallSpec(String version, String installerName, String installerUrl) {
+        }
+
+        /** Dash for a Pumpkin server: from the library or the latest release, but only a version that runs there. False: none does. */
+        private boolean installDashForPumpkin(Path pluginsDir, List<String> installLog) throws IOException {
+            Path target = pluginsDir.resolve("Dash.jar");
+            Optional<Path> local = pumpkinDashInLibrary();
+            if (local.isPresent()) {
+                Files.copy(local.get(), target, StandardCopyOption.REPLACE_EXISTING);
+                appendInstallLog(installLog, "Step 8: Installed Dash from the NeoDash bridge library (" + local.get().getFileName() + ").");
+                return true;
+            }
+            boolean bundled = PumpkinServer.bundlesDash();
+            if (!bundled || pumpkinDashReleased()) {
+                try {
+                    installLatestReleaseJar("Framepersecond/Dash", trimToEmpty(NeoDash.getDashGithubToken()), target, "Dash", "plugins", null, installLog);
+                    if (PumpkinServer.dashRuns(PumpkinServer.dashVersion(target))) return true;
+                } catch (IOException | RuntimeException ex) {
+                    if (!bundled) throw ex;
+                }
+            }
+            if (PumpkinServer.copyBundledDash(target) && PumpkinServer.dashRuns(PumpkinServer.dashVersion(target))) {
+                appendInstallLog(installLog, "Step 8: Installed Dash " + PumpkinServer.dashVersion(target) + ", which is included in this NeoDash.");
+                return true;
+            }
+            Files.deleteIfExists(target);
+            appendInstallLog(installLog, "Step 8: The web panel on Pumpkin needs Dash " + PumpkinServer.DASH_FROM + " or newer, so this server runs without it.");
+            return false;
         }
 
         private void installLatestDashPlugin(Path pluginsDir, List<String> installLog) throws IOException {
@@ -9945,7 +10077,8 @@ public class AdminWebServer {
 
             DatabaseManager.ServerRecord serverRecord = serverOpt.get();
             long currentUserId = getSessionUserId(exchange);
-            if (!serverRecord.usePluginInterface() || !canUsePluginInterface(currentUserId, serverId)) {
+            if (!serverRecord.usePluginInterface() || !canUsePluginInterface(currentUserId, serverId)
+                    || PumpkinServer.lacksDash(serverRecord.pathToDir())) {
                 redirect(exchange, "/server?id=" + serverId + "&native=1");
                 return;
             }
@@ -13600,6 +13733,7 @@ public class AdminWebServer {
         if (root != null) {
             String marked = installMarker(root).getProperty("type", "").trim();
             if (!marked.isBlank()) return marked.toUpperCase(Locale.ROOT);
+            if (PumpkinServer.is(root)) return PumpkinServer.TYPE;
         }
         String combined = (server.name() == null ? "" : server.name()) + " "
                 + (server.pathToDir() == null ? "" : server.pathToDir()) + " "
@@ -13627,7 +13761,7 @@ public class AdminWebServer {
             case "SPIGOT" -> "spigot";
             case "BUKKIT" -> "bukkit";
             case "PURPUR" -> "purpur";
-            case "PAPER" -> "paper";
+            case "PAPER", "PUMPKIN" -> "paper";
             default -> "vanilla";
         };
     }
@@ -13863,7 +13997,7 @@ public class AdminWebServer {
                 ServerStateCache.ServerStateSnapshot snap = ServerStateCache.getSnapshot(server.id(), server);
                 if (ServerStateCache.isWarm(server.id())) {
                     // status page history: offline during an expected stop (panel stop/restart) counts as maintenance
-                    fleetUptime.record(server.id(), now, snap.online(), !snap.online() && now < watch(server.id()).expectStopUntil);
+                    fleetUptime.record(server.id(), now, snap.running(), !snap.running() && now < watch(server.id()).expectStopUntil);
                 }
                 if (!snap.online() || !ServerStateCache.isWarm(server.id())) {
                     continue; // an offline (or not yet probed) server has no TPS: leave a gap instead of a fake drop to 0
@@ -13930,7 +14064,7 @@ public class AdminWebServer {
                 JsonObject row = new JsonObject();
                 row.addProperty("id", server.id());
                 row.addProperty("name", server.name());
-                row.addProperty("online", snap.online());
+                row.addProperty("online", snap.running());
                 row.addProperty("tps", snap.online() ? finiteOrZero(snap.tps()) : 0d);
                 row.addProperty("cpu", snap.online() ? finiteOrZero(snap.cpuUsage()) : 0d);
                 row.addProperty("ram", snap.online() ? snap.ramUsedMb() : 0);
@@ -14789,8 +14923,12 @@ public class AdminWebServer {
 
             JsonElement root = JsonParser.parseString(body);
             if (root.isJsonArray()) {
-                JsonArray array = root.getAsJsonArray();
-                return new PlayerCounts(array.size(), 0);
+                int online = 0; // Dash also lists the linked players who are offline
+                for (JsonElement entry : root.getAsJsonArray()) {
+                    if (!entry.isJsonObject() || !entry.getAsJsonObject().has("online")
+                            || entry.getAsJsonObject().get("online").getAsBoolean()) online++;
+                }
+                return new PlayerCounts(online, 0);
             }
             if (!root.isJsonObject()) {
                 return new PlayerCounts(0, 0);
@@ -16696,6 +16834,10 @@ public class AdminWebServer {
         if (pid <= 0) {
             return;
         }
+        if (resolveServerContext(serverId).map(c -> PumpkinServer.is(c.rootPath())).orElse(false)) {
+            appendConsoleLine(serverId, "[NeoDash] Pumpkin does not save the world when its process is ended, so NeoDash leaves it running. Try stop again.");
+            return;
+        }
         try {
             Process process = new ProcessBuilder("kill", "-TERM", String.valueOf(pid))
                     .redirectErrorStream(true)
@@ -16876,7 +17018,7 @@ public class AdminWebServer {
      * and on server add — only writes lines that are missing or have the wrong value.
      */
     private void ensureServerPropertiesForNeoDash(Path serverDir) {
-        if (serverDir == null) {
+        if (serverDir == null || PumpkinServer.is(serverDir)) {
             return;
         }
         Path propertiesPath = serverDir.toAbsolutePath().normalize().resolve("server.properties");
@@ -17593,7 +17735,7 @@ public class AdminWebServer {
         if (serverRoot == null) {
             return List.of();
         }
-        Path latestLog = serverRoot.resolve("logs").resolve("latest.log");
+        Path latestLog = dash.pumpkin.PumpkinServer.consoleLog(serverRoot);
         Path screenLog = serverRoot.resolve("logs").resolve("neodash-screen.log");
         Path fallbackLog = serverRoot.resolve("server.log");
         Path logFile = Files.isRegularFile(latestLog) ? latestLog : (Files.isRegularFile(screenLog) ? screenLog : fallbackLog);
@@ -17691,7 +17833,7 @@ public class AdminWebServer {
             return state;
         }
 
-        Path latestLog = serverRoot.resolve("logs").resolve("latest.log");
+        Path latestLog = dash.pumpkin.PumpkinServer.consoleLog(serverRoot);
         Path fallbackLog = serverRoot.resolve("server.log");
         Path logFile = Files.isRegularFile(latestLog) ? latestLog : fallbackLog;
         if (!Files.isRegularFile(logFile)) {
@@ -17940,6 +18082,8 @@ public class AdminWebServer {
         sendResponseWithStatus(exchange, 503, page);
     }
 
+    private final Map<String, Long> ssoStamps = new java.util.concurrent.ConcurrentHashMap<>();
+
     private String buildSsoRedirectUrl(HttpExchange exchange, DatabaseManager.ServerRecord server, String username) {
         if (server == null || username == null || username.isBlank()) {
             return null;
@@ -17953,7 +18097,9 @@ public class AdminWebServer {
             return null;
         }
 
-        long timestamp = java.time.Instant.now().getEpochSecond();
+        // A link works once and is stamped in whole seconds: two of them in the same second would be the same link.
+        long timestamp = ssoStamps.merge(server.id() + ":" + username.toLowerCase(Locale.ROOT), java.time.Instant.now().getEpochSecond(),
+                (last, now) -> Math.min(Math.max(now, last + 1), now + 60));
 
         String normalizedUsername = username.toLowerCase(Locale.ROOT);
         String ssoUser = "nd_" + normalizedUsername;
@@ -17970,7 +18116,8 @@ public class AdminWebServer {
         String masterUrl = origin + "/server?id=" + server.id() + "&native=1";
         String restartUrl = origin + "/server/restart-from-plugin?id=" + server.id();
 
-        String targetUrl = buildPluginDashboardSsoUrl(server, ipAddress, dashPort);
+        String targetUrl = needsPanelProxy(exchange, server, ipAddress) && dash.bridge.PanelProxy.isPanel(dashPort, bridgeSecret)
+                ? dash.bridge.PanelProxy.PATH + server.id() + "/sso" : buildPluginDashboardSsoUrl(server, ipAddress, dashPort);
         if (targetUrl.isBlank()) {
             return null;
         }
@@ -17987,6 +18134,82 @@ public class AdminWebServer {
                 + "&restart_url=" + encodeForQuery(restartUrl)
                 + (ret == null || ret.isBlank() ? "" : "&ret=" + encodeForQuery(ret));
         return finalUrl;
+    }
+
+    /** Behind HTTPS a browser refuses the plain HTTP port of a panel on NeoDash's own host name; NeoDash then shows the panel itself. */
+    private boolean needsPanelProxy(HttpExchange exchange, DatabaseManager.ServerRecord server, String host) {
+        if (exchange == null || !requestOrigin(exchange).startsWith("https://")) return false;
+        if (server.sslEnabled() && !normalizePublicPanelUrl(server.publicUrl(), true).isBlank()) return false;
+        return host.equalsIgnoreCase(resolveSsoHost(exchange, ""));
+    }
+
+    private volatile String knownOrigin;
+
+    /** Keeps the address the main admin opens NeoDash with, for servers that start later. Nobody else may decide it: it ends up in links. */
+    private void rememberOrigin(HttpExchange exchange) {
+        try {
+            if (databaseManager == null || !isAuthenticated(exchange)) return;
+            if (knownOrigin == null) knownOrigin = databaseManager.getGlobalSetting("panel_origin", "");
+            String origin = requestOrigin(exchange) + basePathFor(exchange);
+            if (origin.equals(knownOrigin) || knownOrigin.startsWith("https://") && !origin.startsWith("https://")) return;
+            String host = java.net.URI.create(origin).getHost();
+            if (host == null || isLoopbackHost(host) || databaseManager.getMainAdminId().orElse(-1L) != getSessionUserId(exchange)) return;
+            databaseManager.setGlobalSetting("panel_origin", origin);
+            knownOrigin = origin;
+        } catch (RuntimeException ex) {
+            // only a hint for links, it must never break a page
+        }
+    }
+
+    /** The address NeoDash opens the panel of the server in this directory with, or "" when it is not known yet. */
+    private String panelUrlFor(Path directory) {
+        try {
+            String origin = knownOrigin == null ? databaseManager.getGlobalSetting("panel_origin", "") : knownOrigin;
+            Path wanted = directory.toAbsolutePath().normalize();
+            for (DatabaseManager.ServerRecord server : databaseManager.listServers()) {
+                Path root = resolveHostPath(server.pathToDir());
+                if (root == null || server.dashPort() == null || !root.toAbsolutePath().normalize().equals(wanted)) continue;
+                String shown = normalizePublicPanelUrl(server.publicUrl(), server.sslEnabled());
+                if (server.sslEnabled() && !shown.isBlank()) return shown;
+                String host = normalizeConfiguredHost(server.ipAddress());
+                String own = origin.isBlank() ? "" : java.net.URI.create(origin).getHost();
+                boolean here = host.isBlank() || "0.0.0.0".equals(host) || isLoopbackHost(host) || host.equalsIgnoreCase(own);
+                if (here && own.isBlank()) return "";
+                return here && origin.startsWith("https://") ? origin + dash.bridge.PanelProxy.PATH + server.id() : "http://" + (here ? own : host) + ":" + server.dashPort();
+            }
+        } catch (RuntimeException ex) {
+            // Dash then falls back to its own guess
+        }
+        return "";
+    }
+
+    /** {@code /panel/<id>/…}: the panel of a server on this machine, for people who may use it. */
+    private void servePanel(HttpExchange exchange) throws IOException {
+        long serverId = dash.bridge.PanelProxy.serverId(exchange.getRequestURI().getRawPath());
+        String accept = exchange.getRequestHeaders().getFirst("Accept");
+        boolean page = "GET".equalsIgnoreCase(exchange.getRequestMethod()) && accept != null && accept.contains("text/html");
+        if (serverId <= 0) {
+            sendResponseWithStatus(exchange, 404, Nd.errorPage("Server not found."));
+            return;
+        }
+        if (!ensureServerAccess(exchange, serverId, !page)) return;
+        DatabaseManager.ServerRecord record = databaseManager.getServerById(serverId).orElse(null);
+        Integer panelPort = record == null ? null : record.dashPort();
+        if (panelPort == null || !record.usePluginInterface() || !canUsePluginInterface(getSessionUserId(exchange), serverId)
+                || !resolveSsoHost(exchange, record.ipAddress()).equalsIgnoreCase(resolveSsoHost(exchange, ""))) {
+            sendResponseWithStatus(exchange, 403, Nd.errorPage("Access denied for server #" + serverId));
+            return;
+        }
+        boolean panel = dash.bridge.PanelProxy.isPanel(panelPort, record.bridgeSecret());
+        if (panel && page && !exchange.getRequestURI().getPath().endsWith("/sso")
+                && dash.bridge.PanelProxy.sessionLost(exchange, serverId, panelPort, basePathFor(exchange))) {
+            redirect(exchange, "/server/plugin-dashboard?id=" + serverId);
+            return;
+        }
+        if (panel && dash.bridge.PanelProxy.pass(exchange, serverId, panelPort,
+                basePathFor(exchange), getClientIp(exchange), requestOrigin(exchange).startsWith("https://"))) return;
+        if (page) sendPluginStartingPage(exchange, record, serverId, 1);
+        else sendResponseWithStatus(exchange, 502, "{\"success\":false,\"error\":\"The panel does not answer.\"}");
     }
 
     private String buildPluginDashboardSsoUrl(DatabaseManager.ServerRecord server, String ipAddress, int dashPort) {

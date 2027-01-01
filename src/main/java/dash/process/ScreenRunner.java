@@ -13,6 +13,10 @@ public class ScreenRunner implements ServerProcessRunner {
     /** Dash and the mods write this file in the server folder to ask for a restart; its path is passed to them in {@link #RESTART_ENV}. */
     public static final String RESTART_FILE = ".neodash-restart";
     public static final String RESTART_ENV = "NEODASH_RESTART_FILE";
+    /** Tells Dash under which address NeoDash opens its panel, for the link of the first owner. */
+    public static final String PANEL_ENV = "NEODASH_PANEL_URL";
+    /** That address for a server directory, or "". */
+    public static volatile java.util.function.Function<Path, String> panelUrl = directory -> "";
 
     private final String serverId;
     private final String startScript;
@@ -42,6 +46,7 @@ public class ScreenRunner implements ServerProcessRunner {
         Files.writeString(startupLog, "", StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
                 StandardOpenOption.WRITE);
         Files.deleteIfExists(workingDirectory.resolve(RESTART_FILE)); // a request from before this start is settled by it
+        dash.pumpkin.PumpkinServer.refreshStartScript(workingDirectory);
         run("screen", "-L", "-Logfile", startupLog.toString(),
                 "-dmS", serverId, "bash", "-lc", resolveLaunchCommand());
         try {
@@ -65,6 +70,7 @@ public class ScreenRunner implements ServerProcessRunner {
      * namespaced command. Vanilla, Fabric, Quilt and NeoForge do not know namespaced commands and need plain `stop`.
      */
     public static String stopCommandFor(Path root) {
+        if (dash.pumpkin.PumpkinServer.is(root)) return "stop"; // has a plugins folder, but its own console
         if (root != null && (Files.isRegularFile(root.resolve("bukkit.yml")) || Files.isRegularFile(root.resolve("spigot.yml"))
                 || Files.isDirectory(root.resolve("plugins")) && !Files.isDirectory(root.resolve("mods")))) {
             return "minecraft:stop";
@@ -105,7 +111,7 @@ public class ScreenRunner implements ServerProcessRunner {
 
     @Override
     public InputStream getLogStream() throws IOException {
-        Path latestLog = workingDirectory.resolve("logs").resolve("latest.log");
+        Path latestLog = dash.pumpkin.PumpkinServer.consoleLog(workingDirectory);
         if (!Files.exists(latestLog)) {
             Path parent = latestLog.getParent();
             if (parent != null) {
@@ -125,6 +131,9 @@ public class ScreenRunner implements ServerProcessRunner {
                 .directory(workingDirectory.toFile())
                 .redirectErrorStream(true);
         builder.environment().put(RESTART_ENV, workingDirectory.resolve(RESTART_FILE).toAbsolutePath().normalize().toString());
+        String panel = panelUrl.apply(workingDirectory);
+        if (panel == null || panel.isBlank()) builder.environment().remove(PANEL_ENV);
+        else builder.environment().put(PANEL_ENV, panel);
         Process process = builder.start();
         try {
             int exit = process.waitFor();

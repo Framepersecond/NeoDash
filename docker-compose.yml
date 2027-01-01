@@ -3,7 +3,7 @@ services:
     build:
       context: .
       args:
-        JAR_FILE: target/NeoDash-3.2.0.jar
+        JAR_FILE: target/NeoDash-3.3.0.jar
     restart: unless-stopped
     init: true
     ports:

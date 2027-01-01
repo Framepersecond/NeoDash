@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-<img src="https://img.shields.io/badge/version-3.2.0-93b8f2?style=flat-square&labelColor=1a2a2e" alt="version 3.2.0">
+<img src="https://img.shields.io/badge/version-3.3.0-93b8f2?style=flat-square&labelColor=1a2a2e" alt="version 3.3.0">
 <img src="https://img.shields.io/badge/Linux-native-5a86cf?style=flat-square&labelColor=1a2a2e" alt="Linux native">
 <img src="https://img.shields.io/badge/Docker-optional-475677?style=flat-square&labelColor=1a2a2e" alt="Docker optional">
 <img src="https://img.shields.io/badge/license-AGPL--3.0-475677?style=flat-square&labelColor=1a2a2e" alt="license AGPL-3.0">
@@ -117,7 +117,7 @@ java \
   -Dneodash.port=8080 \
   -Dneodash.serverDir=/home/user/servers \
   -Dneodash.dataDir=/home/user/NeoDash/data \
-  -jar NeoDash-3.2.0.jar
+  -jar NeoDash-3.3.0.jar
 ```
 
 </details>
@@ -255,4 +255,4 @@ The whole interface is available in **English, German (Deutsch), Spanish (Españ
 Dash is partnered with **EmeraldHost**, a Minecraft server host. The code **Frxme10** gives you **10% off** your server.
 If Dash saves you time, you can [buy me a coffee](https://buymeacoffee.com/frxme). Thank you!
 
-<p align="center"><sub>NeoDash 3.2.0 · GNU Affero General Public License v3.0 · <a href="https://github.com/Framepersecond/NeoDash/issues">Report an issue</a></sub></p>
+<p align="center"><sub>NeoDash 3.3.0 · GNU Affero General Public License v3.0 · <a href="https://github.com/Framepersecond/NeoDash/issues">Report an issue</a></sub></p>

@@ -194,24 +194,29 @@ public class HtmlTemplate {
         DatabaseManager db = NeoDash.getDatabaseManager();
         List<DatabaseManager.ServerRecord> servers = db == null || userId <= 0 ? List.of() : db.getServersForUser(userId);
         int online = 0;
+        int measured = 0;
         double tps = 0;
         double cpu = 0;
         long ramUsed = 0;
         long ramMax = 0;
         for (DatabaseManager.ServerRecord server : servers) {
             ServerStateCache.ServerStateSnapshot snapshot = ServerStateCache.getSnapshot(server.id(), server);
-            if (!snapshot.online()) {
+            if (!snapshot.running()) {
                 continue;
             }
             online++;
+            if (!snapshot.online()) {
+                continue; // no panel, so there are no values to add
+            }
+            measured++;
             tps += snapshot.tps();
             cpu += Math.max(0, snapshot.cpuUsage());
             ramUsed += Math.max(0, snapshot.ramUsedMb());
             ramMax += Math.max(0, snapshot.ramMaxMb());
         }
         return "{\"online\":" + online + ",\"total\":" + servers.size()
-                + ",\"tps\":" + String.format(Locale.ROOT, "%.2f", online == 0 ? 0 : tps / online)
-                + ",\"cpu\":" + String.format(Locale.ROOT, "%.1f", online == 0 ? 0 : cpu / online)
+                + ",\"tps\":" + String.format(Locale.ROOT, "%.2f", measured == 0 ? 0 : tps / measured)
+                + ",\"cpu\":" + String.format(Locale.ROOT, "%.1f", measured == 0 ? 0 : cpu / measured)
                 + ",\"ramUsed\":" + ramUsed + ",\"ramMax\":" + ramMax + "}";
     }
 
@@ -503,7 +508,7 @@ public class HtmlTemplate {
         json.append("],\"servers\":[");
         first = true;
         for (DatabaseManager.ServerRecord server : visibleServers()) {
-            boolean online = ServerStateCache.getSnapshot(server.id(), server).online();
+            boolean online = ServerStateCache.getSnapshot(server.id(), server).running();
             json.append(first ? "" : ",").append("{\"id\":").append(server.id()).append(",\"name\":").append(M3.json(server.name()))
                     .append(",\"online\":").append(online).append('}');
             first = false;
@@ -529,8 +534,8 @@ public class HtmlTemplate {
         }
         DatabaseManager.ServerRecord server = found.get();
         ServerStateCache.ServerStateSnapshot snapshot = ServerStateCache.getSnapshot(serverId, server);
-        boolean online = snapshot.online();
-        String state = online
+        boolean online = snapshot.running();
+        String state = online && !snapshot.online() ? "Online" : online
                 ? "Online · TPS " + String.format(Locale.ROOT, "%.1f", snapshot.tps()) + " · RAM " + snapshot.ramUsedMb() + (snapshot.ramMaxMb() > 0 ? " / " + snapshot.ramMaxMb() : "") + " MB"
                 : "Offline";
         String id = String.valueOf(serverId);
@@ -635,7 +640,7 @@ public class HtmlTemplate {
         return "<!DOCTYPE html>\n"
                 + "<html lang=\"" + lang + "\" data-theme=\"dark\" data-accent=\"cyan\" data-m3-route=\"" + M3.esc(route) + "\"" + uiPrefsAttributes() + "><head>\n"
                 + "<meta charset=\"utf-8\"/>\n"
-                + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/>\n"
+                + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, interactive-widget=resizes-content\"/>\n"
                 + "<meta name=\"color-scheme\" content=\"dark light\"/>\n"
                 + "<title>" + M3.esc(title) + " - NeoDash</title>\n"
                 + THEME_BOOT_JS

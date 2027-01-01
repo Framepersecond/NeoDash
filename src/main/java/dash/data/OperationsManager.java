@@ -397,7 +397,7 @@ public final class OperationsManager {
     }
 
     public List<AlertBundle> alertBundles() {
-        Path latest = serverRoot.resolve("logs").resolve("latest.log");
+        Path latest = dash.pumpkin.PumpkinServer.consoleLog(serverRoot);
         if (!Files.isRegularFile(latest, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(latest)) return List.of();
         List<String> lines;
         try {
@@ -913,7 +913,7 @@ public final class OperationsManager {
     }
 
     private String detectMinecraftVersion() {
-        Path latest = serverRoot.resolve("logs").resolve("latest.log");
+        Path latest = dash.pumpkin.PumpkinServer.consoleLog(serverRoot);
         if (!Files.isRegularFile(latest, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(latest)) return "";
         try {
             if (Files.size(latest) > MAX_STATE_FILE_BYTES) return "";

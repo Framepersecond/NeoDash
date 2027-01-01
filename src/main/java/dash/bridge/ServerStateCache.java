@@ -78,7 +78,22 @@ public final class ServerStateCache {
     private static CompletableFuture<ServerStateSnapshot> fetchSnapshotAsync(DatabaseManager.ServerRecord server) {
         return BRIDGE_CLIENT.fetchHealth(server)
                 .thenCombine(BRIDGE_CLIENT.fetchStats(server), ServerStateCache::mergeSnapshots)
-                .exceptionally(ex -> ServerStateSnapshot.offline());
+                .exceptionally(ex -> ServerStateSnapshot.offline())
+                .thenApplyAsync(snapshot -> snapshot.online() || !gamePortOpen(server.ipAddress(), server.port())
+                        ? snapshot : snapshot.withoutPanel());
+    }
+
+    /** A server without a (working) web panel still runs when players can connect to it. */
+    static boolean gamePortOpen(String address, int port) {
+        if (port <= 0 || port > 65535) return false;
+        String host = address == null || address.isBlank() || "0.0.0.0".equals(address.trim()) || "::".equals(address.trim())
+                ? "127.0.0.1" : address.trim();
+        try (java.net.Socket socket = new java.net.Socket()) {
+            socket.connect(new java.net.InetSocketAddress(host, port), 800);
+            return true;
+        } catch (java.io.IOException | RuntimeException closed) {
+            return false;
+        }
     }
 
     private static ServerStateSnapshot mergeSnapshots(
@@ -101,6 +116,7 @@ public final class ServerStateCache {
 
         return new ServerStateSnapshot(
                 online,
+                online,
                 status,
                 stats == null ? 0.0d : stats.tps(),
                 stats == null ? 0.0d : stats.cpuUsage(),
@@ -113,8 +129,10 @@ public final class ServerStateCache {
     private record CachedEntry(ServerStateSnapshot snapshot, long timestampMs) {
     }
 
+    /** {@code online}: the web panel answers. {@code running}: the server itself is up, with or without a panel. */
     public record ServerStateSnapshot(
             boolean online,
+            boolean running,
             String status,
             double tps,
             double cpuUsage,
@@ -124,7 +142,11 @@ public final class ServerStateCache {
             String dashVersion) {
 
         public static ServerStateSnapshot offline() {
-            return new ServerStateSnapshot(false, "offline", 0.0d, 0.0d, 0, 0, "Offline", "");
+            return new ServerStateSnapshot(false, false, "offline", 0.0d, 0.0d, 0, 0, "Offline", "");
+        }
+
+        ServerStateSnapshot withoutPanel() {
+            return new ServerStateSnapshot(false, true, status, tps, cpuUsage, ramUsedMb, ramMaxMb, uptime, dashVersion);
         }
     }
 }

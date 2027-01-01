@@ -1345,7 +1345,7 @@ public final class MaintenancePage {
     }
 
     private static List<String> tailLog(Path root, int maxLines) {
-        Path latestLog = root.resolve("logs").resolve("latest.log");
+        Path latestLog = dash.pumpkin.PumpkinServer.consoleLog(root);
         Path screenLog = root.resolve("logs").resolve("neodash-screen.log");
         Path fallback = root.resolve("server.log");
         Path log = Files.isRegularFile(latestLog) ? latestLog : (Files.isRegularFile(screenLog) ? screenLog : fallback);
@@ -1409,6 +1409,7 @@ public final class MaintenancePage {
     }
 
     private static String inferServerType(DatabaseManager.ServerRecord server, Path root) {
+        if (dash.pumpkin.PumpkinServer.is(root)) return "PUMPKIN";
         String combined = (server.name() == null ? "" : server.name()) + " "
                 + (server.pathToDir() == null ? "" : server.pathToDir()) + " "
                 + (server.startCommand() == null ? "" : server.startCommand());
@@ -1435,7 +1436,7 @@ public final class MaintenancePage {
             case "SPIGOT" -> "spigot";
             case "BUKKIT" -> "bukkit";
             case "PURPUR" -> "purpur";
-            case "PAPER" -> "paper";
+            case "PAPER", "PUMPKIN" -> "paper";
             default -> "vanilla";
         };
     }

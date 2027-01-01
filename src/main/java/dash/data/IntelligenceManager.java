@@ -2437,7 +2437,7 @@ public final class IntelligenceManager {
     }
 
     private List<String> recentLogLines(int limit) {
-        Path log = serverRoot.resolve("logs/latest.log").normalize();
+        Path log = dash.pumpkin.PumpkinServer.consoleLog(serverRoot).normalize();
         if (!log.startsWith(serverRoot) || !Files.isRegularFile(log, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(log)) return List.of();
         try {
             long size = Files.size(log);
